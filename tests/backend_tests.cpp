@@ -261,6 +261,8 @@ private slots:
     void realEncoding_data() { QTest::addColumn<bool>("sound"); QTest::newRow("silent")<<false; QTest::newRow("audio")<<true; }
     void realEncoding() {
         QFETCH(bool,sound);
+        // Measuring loudness warns only when a take with audio can't be measured.
+        QTest::failOnWarning(QRegularExpression("loudness"));
         QTemporaryDir directory;
         Writer writer; QSignalSpy ended(&writer,&Writer::finished), errors(&writer,&Writer::failed);
         QAudioFormat a; if(sound) { a.setSampleRate(48000); a.setChannelCount(1); a.setSampleFormat(QAudioFormat::Int16); }
@@ -353,6 +355,24 @@ private slots:
         // Stereo, as the screen recordings are: players disagree on how loud mono plays.
         QProcess streams; streams.start("ffprobe",{"-v","error","-select_streams","a:0","-show_entries","stream=channels","-of","csv=p=0",path});
         QVERIFY(streams.waitForFinished()); QCOMPARE(streams.readAllStandardOutput().trimmed(),QByteArray("2"));
+    }
+    void unmeasuredLoudnessIsLogged() {
+        // If ffmpeg can't measure a take that has audio, the take keeps its
+        // recorded level and the log says why, rather than passing for silence.
+        QTemporaryDir directory; const auto path=directory.filePath("take.mp4");
+        QVERIFY(QFile::copy(fixture.filePath("fixture.mp4"),path));
+        const auto ffmpeg=QStandardPaths::findExecutable("ffmpeg"); QVERIFY(!ffmpeg.isEmpty());
+        QFile shim(directory.filePath("ffmpeg"));
+        QVERIFY(shim.open(QIODevice::WriteOnly));
+        shim.write(QString("#!/bin/sh\ncase \"$*\" in *ebur128*) \"%1\" \"$@\"; exit 1;; esac\nexec \"%1\" \"$@\"\n").arg(ffmpeg).toUtf8());
+        shim.close(); QVERIFY(shim.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
+        const auto path0=qgetenv("PATH");
+        qputenv("PATH",directory.path().toUtf8()+":"+path0);
+        const auto restore=qScopeGuard([&]{ qputenv("PATH",path0); });
+        QTest::ignoreMessage(QtWarningMsg,"Could not measure the take's loudness; keeping its recorded level.");
+        const auto normalization=media::normalizeMp4(path,30);
+        QVERIFY2(normalization.isEmpty(),qPrintable(normalization));
+        QVERIFY(media::probe(path).ok);
     }
     void recoveryAndSave() {
         const auto directory=leaveTake("00000000-0000-0000-0000-000000000001",fixture.filePath("fixture.mp4"));

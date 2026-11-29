@@ -194,7 +194,8 @@ namespace {
 // Omarchy's screen recordings come out at -14 LUFS with peaks under -1.5 dBFS.
 constexpr double kTakeLoudness = -14, kTakePeak = -1.5;
 struct Loudness { double integrated = NAN; double seconds = 0; };
-// The integrated loudness of a take's audio played as stereo, NaN without audio, and the take's length.
+// The integrated loudness of a take's audio played as stereo, NaN without audio or
+// when it can't be measured, which it logs, and the take's length.
 Loudness stereoLoudness(const QString &path) {
     QProcess process;
     process.start("ffmpeg", {"-nostdin", "-v", "info", "-nostats", "-i", path, "-map", "0:a:0",
@@ -208,9 +209,12 @@ Loudness stereoLoudness(const QString &path) {
     Loudness result;
     if (const auto length = QRegularExpression(R"(Duration: (\d+):(\d+):([\d.]+))").match(report); length.hasMatch())
         result.seconds = length.captured(1).toInt() * 3600 + length.captured(2).toInt() * 60 + length.captured(3).toDouble();
-    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) return result;
     const auto match = QRegularExpression(R"(I:\s+(-?[\d.]+) LUFS)").match(report.section("Summary:", -1));
-    if (match.hasMatch()) result.integrated = match.captured(1).toDouble();
+    if (process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0 && match.hasMatch())
+        result.integrated = match.captured(1).toDouble();
+    // A take without audio has nothing to measure; one with audio should have been measured.
+    else if (QRegularExpression(R"(Stream #\S+.*: Audio:)").match(report).hasMatch())
+        qWarning("Could not measure the take's loudness; keeping its recorded level.");
     return result;
 }
 }
