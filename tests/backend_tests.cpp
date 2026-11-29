@@ -287,6 +287,8 @@ private slots:
     void realEncoding_data() { QTest::addColumn<bool>("sound"); QTest::newRow("silent")<<false; QTest::newRow("audio")<<true; }
     void realEncoding() {
         QFETCH(bool,sound);
+        // Measuring loudness warns only when a take with audio can't be measured.
+        QTest::failOnWarning(QRegularExpression("loudness"));
         QTemporaryDir directory;
         Writer writer; QSignalSpy ended(&writer,&Writer::finished), errors(&writer,&Writer::failed);
         QAudioFormat a; if(sound) { a.setSampleRate(48000); a.setChannelCount(1); a.setSampleFormat(QAudioFormat::Int16); }
@@ -345,6 +347,58 @@ private slots:
             QVERIFY(media::peak(bytes.mid(16000*2,4800*2),a)>.1);
             QVERIFY(QFile::copy(directory.filePath("take.mp4"),fixture.filePath("fixture.mp4")));
         }
+    }
+    void quietTakeComesOutAtScreenRecordingLoudness() {
+        // A microphone with little gain records far below Omarchy's screen
+        // recordings; finishing the take brings it to their -14 LUFS. A burst
+        // every half second would then peak over full scale but for the limiter.
+        QTemporaryDir directory; const auto path=directory.filePath("quiet.mp4");
+        QAudioFormat format; format.setSampleRate(48000); format.setChannelCount(1); format.setSampleFormat(QAudioFormat::Int16);
+        Writer writer; QSignalSpy ended(&writer,&Writer::finished), errors(&writer,&Writer::failed);
+        QVERIFY(writer.start(path,QVideoFrameFormat(QSize(320,240),QVideoFrameFormat::Format_BGRA8888),30,format,0));
+        QImage black(320,240,QImage::Format_RGB32); black.fill(Qt::black);
+        for(int buffer=0,frame=0;buffer<200;++buffer) {
+            for(;frame*1000000LL/30<=buffer*20000LL;++frame) writer.video(QVideoFrame(black),frame*1000000LL/30);
+            QByteArray pcm(960*2,Qt::Uninitialized); auto *samples=reinterpret_cast<qint16*>(pcm.data());
+            for(int i=0;i<960;++i) {
+                const qint64 at=buffer*960LL+i;
+                samples[i]=qint16((at%24000<96 ? 1800 : 300)*std::sin(at*2*3.141592653589793*440/48000));
+            }
+            writer.audio(pcm,buffer*20000LL);
+            QTest::qWait(10);
+        }
+        writer.finish(); QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(),15000);
+        QVERIFY2(errors.isEmpty(),errors.isEmpty()?"":qPrintable(errors.first().first().toString()));
+        const auto normalization=media::normalizeMp4(path,30);
+        QVERIFY2(normalization.isEmpty(),qPrintable(normalization));
+        QProcess meter; meter.start("ffmpeg",{"-nostdin","-v","info","-i",path,"-map","0:a:0","-af","ebur128=peak=true","-f","null","-"});
+        QVERIFY(meter.waitForFinished(30000)); QCOMPARE(meter.exitCode(),0);
+        const auto report=QString::fromUtf8(meter.readAllStandardError()).section("Summary:",-1);
+        const auto loudness=QRegularExpression(R"(I:\s+(-?[\d.]+) LUFS)").match(report).captured(1).toDouble();
+        const auto peak=QRegularExpression(R"(Peak:\s+(-?[\d.]+) dBFS)").match(report).captured(1).toDouble();
+        QVERIFY2(std::abs(loudness+14)<.5,qPrintable(QString("%1 LUFS").arg(loudness)));
+        QVERIFY2(peak<-.5,qPrintable(QString("True peak %1 dBFS").arg(peak)));
+        // Stereo, as the screen recordings are: players disagree on how loud mono plays.
+        QProcess streams; streams.start("ffprobe",{"-v","error","-select_streams","a:0","-show_entries","stream=channels","-of","csv=p=0",path});
+        QVERIFY(streams.waitForFinished()); QCOMPARE(streams.readAllStandardOutput().trimmed(),QByteArray("2"));
+    }
+    void unmeasuredLoudnessIsLogged() {
+        // If ffmpeg can't measure a take that has audio, the take keeps its
+        // recorded level and the log says why, rather than passing for silence.
+        QTemporaryDir directory; const auto path=directory.filePath("take.mp4");
+        QVERIFY(QFile::copy(fixture.filePath("fixture.mp4"),path));
+        const auto ffmpeg=QStandardPaths::findExecutable("ffmpeg"); QVERIFY(!ffmpeg.isEmpty());
+        QFile shim(directory.filePath("ffmpeg"));
+        QVERIFY(shim.open(QIODevice::WriteOnly));
+        shim.write(QString("#!/bin/sh\ncase \"$*\" in *ebur128*) \"%1\" \"$@\"; exit 1;; esac\nexec \"%1\" \"$@\"\n").arg(ffmpeg).toUtf8());
+        shim.close(); QVERIFY(shim.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
+        const auto path0=qgetenv("PATH");
+        qputenv("PATH",directory.path().toUtf8()+":"+path0);
+        const auto restore=qScopeGuard([&]{ qputenv("PATH",path0); });
+        QTest::ignoreMessage(QtWarningMsg,"Could not measure the take's loudness; keeping its recorded level.");
+        const auto normalization=media::normalizeMp4(path,30);
+        QVERIFY2(normalization.isEmpty(),qPrintable(normalization));
+        QVERIFY(media::probe(path).ok);
     }
     void recoveryAndSave() {
         const auto directory=leaveTake("00000000-0000-0000-0000-000000000001",fixture.filePath("fixture.mp4"));
