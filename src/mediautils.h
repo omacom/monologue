@@ -24,6 +24,9 @@ bool completeJpeg(const uchar *data, qsizetype size);
 bool completeFrame(const QVideoFrame &frame);
 // Chooses Qt's FFmpeg backend, which takes custom timestamped frames, before anything loads it.
 void useFfmpeg();
+// The hardware APIs Qt may open: VA-API, and CUDA only while NVIDIA's kernel
+// driver is loaded. modules is where the kernel lists its loaded modules.
+QByteArray hardwareDeviceTypes(const QString &modules = QStringLiteral("/sys/module"));
 double targetFps(double minimum, double maximum);
 // The source to use: the remembered one while it's connected, else the default, else the first connected.
 QString chooseSource(const QStringList &connected, const QString &preferred, const QString &remembered);
