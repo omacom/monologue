@@ -93,8 +93,16 @@ void media::useFfmpeg() {
     // Loading the backend tries every hardware API before returning, about two
     // seconds before the window can show, Vulkan alone most of one. Recording
     // only needs the APIs behind NVENC (CUDA) and Intel and AMD's encoders (VA-API).
+    const auto types = hardwareDeviceTypes();
     for (const char *variable : {"QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", "QT_FFMPEG_DECODING_HW_DEVICE_TYPES"})
-        if (!qEnvironmentVariableIsSet(variable)) qputenv(variable, "cuda,vaapi");
+        if (!qEnvironmentVariableIsSet(variable)) qputenv(variable, types);
+}
+QByteArray media::hardwareDeviceTypes(const QString &modules) {
+    // With nvidia-utils installed but no NVIDIA driver loaded, as on an AMD or
+    // Intel machine, cuInit spends over two seconds trying to load the driver
+    // every time an encoder opens. That is longer than Writer's frame queue
+    // lasts, so every take stopped before it began.
+    return QFileInfo::exists(modules + "/nvidia") ? "cuda,vaapi" : "vaapi";
 }
 double media::targetFps(double minimum, double maximum) { return std::clamp(30.0, minimum, maximum); }
 int media::bestFormat(const QList<Format> &formats) {
