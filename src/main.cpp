@@ -12,6 +12,7 @@
 
 int main(int argc,char *argv[]) {
     media::useFfmpeg();
+    qputenv("QT_QPA_PLATFORMTHEME", "generic");
     QGuiApplication app(argc,argv);
     app.setApplicationName("monologue");
     app.setOrganizationName("omacom");
