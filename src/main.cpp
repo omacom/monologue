@@ -12,10 +12,16 @@
 
 int main(int argc,char *argv[]) {
     media::useFfmpeg();
+    // Set before QGuiApplication is constructed: Qt's QDesktopUnixServices
+    // sends org.freedesktop.host.portal.Registry.Register once when it is
+    // created if the desktop file name is already known. Setting it afterwards
+    // makes both the queued retry and the portal service watcher fire Register
+    // on the same connection, and the portal rejects the second call with
+    // "Connection already associated with an application ID" on every launch.
+    QGuiApplication::setDesktopFileName("monologue");
     QGuiApplication app(argc,argv);
     app.setApplicationName("monologue");
     app.setOrganizationName("omacom");
-    app.setDesktopFileName("monologue");
     app.setWindowIcon(QIcon(":/monologue.svg"));
     QQuickStyle::setStyle("Material");
     // Installed before anything is translated, and every qsTr() binding is
