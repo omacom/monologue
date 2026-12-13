@@ -97,32 +97,62 @@ void media::useFfmpeg() {
         if (!qEnvironmentVariableIsSet(variable)) qputenv(variable, "cuda,vaapi");
 }
 double media::targetFps(double minimum, double maximum) { return std::clamp(30.0, minimum, maximum); }
+namespace {
+bool usableFormat(const media::Format &f) {
+    return !f.size.isEmpty() && f.maxFps > 0 && f.minFps <= f.maxFps;
+}
+// The ranking shared by the first pick and the fallback: the largest picture,
+// then the rate closest to 30 fps, then the lower offering.
+bool betterFormat(const media::Format &f, const media::Format &best) {
+    const qint64 area = qint64(f.size.width()) * f.size.height();
+    const qint64 bestArea = qint64(best.size.width()) * best.size.height();
+    const double rate = media::targetFps(f.minFps, f.maxFps), bestRate = media::targetFps(best.minFps, best.maxFps);
+    return area > bestArea || (area == bestArea &&
+        (std::abs(rate - 30) < std::abs(bestRate - 30) ||
+         (std::abs(rate - 30) == std::abs(bestRate - 30) &&
+          (rate < bestRate || (rate == bestRate && f.maxFps < best.maxFps)))));
+}
+}
 int media::bestFormat(const QList<Format> &formats) {
-    auto usable = [](const Format &f) {
-        return !f.size.isEmpty() && f.maxFps > 0 && f.minFps <= f.maxFps;
-    };
     // 15 fps is the slowest rate this ranking still treats as video: a 4K mode
     // at 15 beats 1080p at 30. Anything slower is a still size, and a webcam can
     // list one of those above the mode it can actually stream.
     bool videoRate = false;
     for (const auto &f : formats)
-        if (usable(f) && f.maxFps >= 15) { videoRate = true; break; }
+        if (usableFormat(f) && f.maxFps >= 15) { videoRate = true; break; }
     int best = -1;
     for (int i = 0; i < formats.size(); ++i) {
         const auto &f = formats[i];
-        if (!usable(f) || (videoRate && f.maxFps < 15)) continue;
-        if (best < 0) { best = i; continue; }
-        const auto &b = formats[best];
-        const qint64 area = qint64(f.size.width()) * f.size.height();
-        const qint64 bestArea = qint64(b.size.width()) * b.size.height();
-        const double rate = targetFps(f.minFps, f.maxFps), bestRate = targetFps(b.minFps, b.maxFps);
-        if (area > bestArea || (area == bestArea &&
-            (std::abs(rate - 30) < std::abs(bestRate - 30) ||
-             (std::abs(rate - 30) == std::abs(bestRate - 30) &&
-              (rate < bestRate || (rate == bestRate && f.maxFps < b.maxFps)))))) best = i;
+        if (!usableFormat(f) || (videoRate && f.maxFps < 15)) continue;
+        if (best < 0 || betterFormat(f, formats[best])) best = i;
     }
     return best;
 }
+int media::fallbackFormat(const QList<Format> &formats, int failedPixelFormat) {
+    auto remaining = [&](const Format &f) { return usableFormat(f) && f.pixelFormat != failedPixelFormat; };
+    // A slow picture beats no camera, so the fallback may go below the 15 fps
+    // video floor. Keep the largest mode that still streams at 10 fps or more;
+    // only take a slower still-size listing when nothing else is left.
+    bool streams = false;
+    for (const auto &f : formats)
+        if (remaining(f) && f.maxFps >= 10) { streams = true; break; }
+    int best = -1;
+    for (int i = 0; i < formats.size(); ++i) {
+        const auto &f = formats[i];
+        if (!remaining(f) || (streams && f.maxFps < 10)) continue;
+        if (best < 0 || betterFormat(f, formats[best])) best = i;
+    }
+    return best;
+}
+bool media::JpegWatch::incomplete(qint64 now) {
+    if(m_tried) return false;
+    if(m_frames++==0) m_since=now;
+    if(m_frames<3 || now-m_since<1000000) return false;
+    m_tried=true;
+    return true;
+}
+void media::JpegWatch::complete() { m_frames=0; m_since=0; }
+void media::JpegWatch::reset() { complete(); m_tried=false; }
 QCameraFormat media::bestCameraFormat(const QCameraDevice &device) {
     const auto formats = device.videoFormats();
     QList<Format> choices;

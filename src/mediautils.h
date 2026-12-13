@@ -11,6 +11,23 @@
 namespace media {
 struct Format { QSize size; double minFps; double maxFps; int pixelFormat; };
 int bestFormat(const QList<Format> &formats);
+// The best format left after one pixel format has failed. It may dip below the
+// 15 fps video floor to keep the largest picture, but only uses a still-size
+// listing when nothing else streams; -1 when only the failed format remains.
+int fallbackFormat(const QList<Format> &formats, int failedPixelFormat);
+// Counts a run of incomplete JPEG frames. incomplete() reports true once the
+// run has lasted a second with at least three frames, and only once per
+// activation; complete() starts a new run and reset() allows another attempt.
+class JpegWatch {
+public:
+    bool incomplete(qint64 now);
+    void complete();
+    void reset();
+private:
+    qint64 m_since = 0;
+    int m_frames = 0;
+    bool m_tried = false;
+};
 QCameraFormat bestCameraFormat(const QCameraDevice &device);
 // V4L2 colorimetry to Qt: the YCbCr encoding the driver reports, falling back to its colorspace default.
 QVideoFrameFormat::ColorSpace colorSpace(int v4l2Colorspace, int v4l2Encoding);

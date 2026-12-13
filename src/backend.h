@@ -16,6 +16,7 @@
 #include <utility>
 #include "writer.h"
 #include "edit.h"
+#include "mediautils.h"
 #include "thumbnails.h"
 #include "portalfilepicker.h"
 
@@ -120,6 +121,9 @@ private:
     std::pair<bool,bool> listDevices();
     QString describeFormat() const;
     void activateSources();
+    void startCamera(const QCameraDevice &device, const QCameraFormat &format);
+    // Reopens the camera without JPEG after its MJPEG stream never delivers a whole frame.
+    void fallBackFromJpeg();
     // keepPicture leaves the last camera frame on screen, e.g. while a stopped take finalizes.
     void releaseSources(bool keepPicture = false);
     void readAudio();
@@ -179,8 +183,10 @@ private:
     qint64 m_videoOrigin = -1, m_videoBase = 0;
     qint64 m_audioCapturedUntil = -1, m_videoCapturedUntil = -1, m_finishAt = -1;
     qint64 m_clipUntil = 0, m_peakUntil = 0, m_signalAt = 0;
+    media::JpegWatch m_jpegWatch;
     double m_duration = 0, m_level = -60, m_peak = -60, m_pendingPeak = 0, m_fps = 30;
     bool m_cameraHealthy = false, m_audioHealthy = false, m_dialogOpen = false;
+    bool m_fallbackNotice = false;
     bool m_lastClipping = false, m_lastSignal = true;
     bool m_mirror = true;
     bool m_hasSaved = false, m_discardAfter = false, m_restartAfter = false, m_probing = false;
