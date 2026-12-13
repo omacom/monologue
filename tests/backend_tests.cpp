@@ -68,6 +68,38 @@ private slots:
         QCOMPARE(media::bestFormat({{{2560,1440},2,2,0}, {{1920,1080},5,5,0}, {{1920,1080},15,30,1}, {{1280,720},30,60,1}}), 2);
         // A camera whose every mode is slower than 15 fps still records at its largest size.
         QCOMPARE(media::bestFormat({{{1280,720},10,10,0}, {{640,480},10,12,0}}), 0);
+        // A stream that never delivers a whole MJPEG frame falls back to the
+        // largest other format, keeping 720p at 10 fps over 480p at 30.
+        const QList<media::Format> chicony{{{1280,720},30,30,1}, {{1280,720},10,10,0}, {{640,480},30,30,0}, {{320,240},30,30,0}};
+        QCOMPARE(media::fallbackFormat(chicony,1),1);
+        // The C920's MJPEG is 1080p30; its largest other streaming mode is 720p10.
+        QCOMPARE(media::fallbackFormat({{{2560,1472},2,2,0}, {{1920,1080},5,5,0}, {{1280,720},10,10,0}, {{640,480},30,30,0}},1),2);
+        // Without another streaming mode, keep the largest still-size listing.
+        QCOMPARE(media::fallbackFormat({{{2560,1440},2,2,0}, {{640,480},5,5,0}},1),0);
+        // Nothing to switch to when the failed pixel format is all the camera has.
+        QCOMPARE(media::fallbackFormat({{{1280,720},30,30,1}, {{640,480},30,30,1}},1),-1);
+        QCOMPARE(media::fallbackFormat({},1),-1);
+    }
+    void jpegWatch() {
+        media::JpegWatch watch;
+        QVERIFY(!watch.incomplete(0));
+        QVERIFY(!watch.incomplete(500000));
+        // A whole frame starts the run over, so occasional cuts never switch.
+        watch.complete();
+        QVERIFY(!watch.incomplete(600000));
+        QVERIFY(!watch.incomplete(1000000));
+        QVERIFY(!watch.incomplete(1200000));
+        QVERIFY(watch.incomplete(1600000));
+        // One attempt per activation: later fragments stay quiet until reset.
+        QVERIFY(!watch.incomplete(1700000));
+        watch.complete();
+        QVERIFY(!watch.incomplete(2000000));
+        // Retry resets the watch and allows another attempt.
+        watch.reset();
+        QVERIFY(!watch.incomplete(2100000));
+        QVERIFY(!watch.incomplete(2600000));
+        QVERIFY(!watch.incomplete(3000000));
+        QVERIFY(watch.incomplete(3100000));
     }
     void truncatedJpegIsSkipped() {
         // An MJPEG frame the camera cut short has no end-of-image marker.

@@ -126,9 +126,46 @@ void Backend::releaseSources(bool keepPicture) {
     if(m_audio) { m_audio->disconnect(this); m_audio->stop(); delete m_audio; m_audio=nullptr; }
     m_cameraHealthy=false; m_audioHealthy=false;
     m_videoOrigin=-1; m_audioCapturedUntil=-1; m_videoCapturedUntil=-1;
+    m_jpegWatch.reset(); m_fallbackNotice=false;
     m_lastFrame=QVideoFrame();
     if(m_preview && !keepPicture) m_preview->setVideoFrame({});
     m_level=m_peak=-60; m_clipUntil=0; m_lastClipping=false; emit meterChanged();
+}
+void Backend::startCamera(const QCameraDevice &device, const QCameraFormat &format) {
+    if(m_camera) { m_camera->disconnect(this); m_camera->stop(); m_capture.setCamera(nullptr); delete m_camera; m_camera=nullptr; }
+    m_cameraFormat=format;
+    m_fps=media::targetFps(format.minFrameRate(),format.maxFrameRate());
+    m_formatLabel=describeFormat();
+    m_cameraHealthy=false;
+    m_jpegWatch.complete();
+    // A new mode gets its own five seconds to deliver before it counts as stalled.
+    m_activatedAt=now(); m_lastVideoAt=0;
+    m_camera=new QCamera(device,this);
+    m_camera->setCameraFormat(format);
+    m_capture.setCamera(m_camera);
+    connect(m_camera,&QCamera::errorOccurred,this,[this,camera=QPointer<QCamera>(m_camera)](auto,const QString &error) {
+        if(camera && camera==m_camera) sourceFailed(tr("Camera: %1").arg(error));
+    },Qt::QueuedConnection);
+    m_camera->start();
+}
+void Backend::fallBackFromJpeg() {
+    if(!m_camera || m_writer || (m_state!="starting" && m_state!="ready")) return;
+    const auto device=m_camera->cameraDevice();
+    const auto formats=device.videoFormats();
+    QList<media::Format> choices;
+    for(const auto &f:formats) choices.append({f.resolution(),f.minFrameRate(),f.maxFrameRate(),int(f.pixelFormat())});
+    const int index=media::fallbackFormat(choices,int(m_cameraFormat.pixelFormat()));
+    if(index<0) {
+        sourceFailed(tr("This camera's MJPEG stream is incomplete, and it has no other format to switch to. Choose another camera or Retry."));
+        return;
+    }
+    if(m_state=="ready") m_state="starting";
+    startCamera(device,formats[index]);
+    m_fallbackNotice=true;
+    m_message=tr("This camera's MJPEG stream is incomplete, so Monologue switched to %1 × %2 at %3 fps.")
+        .arg(m_cameraFormat.resolution().width()).arg(m_cameraFormat.resolution().height())
+        .arg(m_fps,0,'f',m_fps==int(m_fps)?0:2);
+    emit changed();
 }
 void Backend::activateSources() {
     if(m_writer || m_state=="saving" || m_probing) return;
@@ -141,19 +178,9 @@ void Backend::activateSources() {
     for(const auto &d:QMediaDevices::audioInputs()) if(deviceId(d.id())==m_audioId) selectedAudio=d;
     if(selectedCamera.isNull()) { m_state="unavailable"; m_message=tr("Connect a camera or choose an available video source."); }
     else {
-        m_cameraFormat=media::bestCameraFormat(selectedCamera);
-        if(m_cameraFormat.isNull()) { m_state="unavailable"; m_message=tr("This camera advertises no supported video formats."); }
-        else {
-            m_fps=media::targetFps(m_cameraFormat.minFrameRate(),m_cameraFormat.maxFrameRate());
-            m_formatLabel=describeFormat();
-            m_camera=new QCamera(selectedCamera,this);
-            m_camera->setCameraFormat(m_cameraFormat);
-            m_capture.setCamera(m_camera);
-            connect(m_camera,&QCamera::errorOccurred,this,[this,camera=QPointer<QCamera>(m_camera)](auto,const QString &error) {
-                if(camera && camera==m_camera) sourceFailed(tr("Camera: %1").arg(error));
-            },Qt::QueuedConnection);
-            m_camera->start();
-        }
+        const auto format=media::bestCameraFormat(selectedCamera);
+        if(format.isNull()) { m_state="unavailable"; m_message=tr("This camera advertises no supported video formats."); }
+        else startCamera(selectedCamera,format);
     }
     m_audioFormat=QAudioFormat();
     if(audioEnabled()) {
@@ -174,7 +201,9 @@ void Backend::activateSources() {
 }
 void Backend::updateReady() {
     if(m_state=="starting" && m_cameraHealthy && (!audioEnabled() || m_audioHealthy)) {
-        m_state="ready"; m_message.clear(); emit changed();
+        m_state="ready";
+        if(!m_fallbackNotice) m_message.clear();
+        emit changed();
     }
 }
 void Backend::receiveVideo(QVideoFrame frame) {
@@ -182,7 +211,22 @@ void Backend::receiveVideo(QVideoFrame frame) {
     // uvcvideo flags a frame the camera cut short, but Qt passes it on regardless,
     // and it decodes as a coloured grid. Skip it, and the recording holds the frame
     // before. A camera that sends nothing else still times out as stalled.
-    if(!media::completeFrame(frame)) return;
+    if(!media::completeFrame(frame)) {
+        // Some cameras (the Chicony 04f2:b3be in a Sony VAIO, for one) break every
+        // MJPEG frame into 32 KiB fragments. A whole second without one complete
+        // JPEG is not the occasional cut frame; try the camera's best other format
+        // instead of waiting for the stall timeout to call it disconnected.
+        if(m_cameraFormat.pixelFormat()==QVideoFrameFormat::Format_Jpeg && !m_writer) {
+            if(m_jpegWatch.incomplete(now())) {
+                // Never delete QCamera while it is delivering this frame.
+                QTimer::singleShot(0,this,[this,camera=QPointer<QCamera>(m_camera)] {
+                    if(camera && camera==m_camera) fallBackFromJpeg();
+                });
+            }
+        }
+        return;
+    }
+    m_jpegWatch.complete();
     // Qt maps V4L2's sRGB colorspace to BT.601 and ignores the YCbCr encoding the
     // driver reports, so HDMI capture cards sending BT.709 decode with skewed colors.
     if(!m_cameraHealthy) m_colorSpace=media::cameraColorSpace(m_camera->cameraDevice().id());
@@ -311,7 +355,7 @@ void Backend::startTake() {
     m_writer=new Writer(this);
     connect(m_writer,&Writer::finished,this,&Backend::writerFinished,Qt::QueuedConnection);
     connect(m_writer,&Writer::failed,this,[this](const QString &error) { m_interruption=error; m_message=error; m_state="finalizing"; emit changed(); });
-    m_state="recording"; m_message.clear();
+    m_state="recording"; m_message.clear(); m_fallbackNotice=false;
     const auto start=now();
     if(m_writer->start(m_clipPath,m_lastFrame.surfaceFormat(),m_fps,m_audioFormat,start))
         m_writer->video(m_lastFrame,start);

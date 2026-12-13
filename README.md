@@ -68,7 +68,7 @@ A take lives only as long as you're working on it: starting a new recording or q
 
 Device IDs and the last save directory live in the application's Qt settings, normally `~/.config/omacom/monologue.conf`. The theme is read from `~/.local/state/omarchy/current/theme/colors.toml`, as in Omacut. No Omarchy config is changed.
 
-A disconnected source or encoder error stops the take and preserves its files. An unfinalized MP4 after a crash or power loss may not be playable. Maximum resolution is never silently reduced: if the device or encoder cannot sustain it, Monologue reports the problem.
+A disconnected source or encoder error stops the take and preserves its files. An unfinalized MP4 after a crash or power loss may not be playable. Maximum resolution is never silently reduced: if the device or encoder cannot sustain it, Monologue reports the problem. A camera whose MJPEG stream never delivers a whole frame is reopened in its best other pixel format, and the switch is shown instead of treating the camera as disconnected.
 
 ## Development and validation
 
