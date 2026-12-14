@@ -5,6 +5,7 @@
 #include <QIcon>
 #include <QTimer>
 #include "backend.h"
+#include "storage.h"
 #include "mediautils.h"
 #include "theme.h"
 #include "translator.h"
@@ -14,7 +15,8 @@ int main(int argc,char *argv[]) {
     media::useFfmpeg();
     QGuiApplication app(argc,argv);
     app.setApplicationName("monologue");
-    app.setOrganizationName("omacom");
+    app.setOrganizationName("Omacom");
+    migrateStorage();
     app.setDesktopFileName("monologue");
     app.setWindowIcon(QIcon(":/monologue.svg"));
     QQuickStyle::setStyle("Material");
