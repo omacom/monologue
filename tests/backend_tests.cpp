@@ -20,6 +20,7 @@
 #include "theme.h"
 #include "writer.h"
 #include "backend.h"
+#include "storage.h"
 #include "translator.h"
 #include "thumbprovider.h"
 
@@ -57,6 +58,76 @@ class Tests : public QObject {
         return directory;
     }
 private slots:
+    void migrateLegacyStorage() {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        const auto config=qgetenv("XDG_CONFIG_HOME"), data=qgetenv("XDG_DATA_HOME"), cache=qgetenv("XDG_CACHE_HOME");
+        const auto restore=qScopeGuard([&] {
+            qputenv("XDG_CONFIG_HOME",config);
+            qputenv("XDG_DATA_HOME",data);
+            qputenv("XDG_CACHE_HOME",cache);
+        });
+        qputenv("XDG_CONFIG_HOME",home.filePath("config").toUtf8());
+        qputenv("XDG_DATA_HOME",home.filePath("data").toUtf8());
+        qputenv("XDG_CACHE_HOME",home.filePath("cache").toUtf8());
+        const auto old=home.filePath("config/omacom/monologue-tests.conf");
+        const auto current=home.filePath("config/Omacom/monologue-tests.conf");
+        const auto take=home.filePath("data/omacom/monologue-tests/recordings/take");
+        const auto moved=home.filePath("data/Omacom/monologue-tests/recordings/take");
+        QVERIFY(QDir().mkpath(QFileInfo(old).absolutePath()));
+        QVERIFY(QDir().mkpath(take));
+        QVERIFY(QDir().mkpath(home.filePath("cache/omacom/monologue-tests/qmlcache")));
+        { QFile f(old); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("[camera]\nmirror=false\n"); }
+        { QFile f(take+"/take.mp4"); QVERIFY(f.open(QIODevice::WriteOnly)); }
+        QLockFile lock(take+"/.lock");
+        QVERIFY(lock.tryLock());
+        migrateStorage();
+        QVERIFY(!QFile::exists(home.filePath("config/omacom")));
+        QVERIFY(QFile::exists(current));
+        QVERIFY(!QSettings(current,QSettings::IniFormat).value("camera/mirror",true).toBool());
+        QVERIFY(QFile::exists(home.filePath("cache/Omacom/monologue-tests/qmlcache")));
+        QVERIFY(!QFile::exists(home.filePath("cache/omacom")));
+        QVERIFY(QFile::exists(take+"/take.mp4"));
+        lock.unlock();
+        QVERIFY(QDir().mkpath(QFileInfo(old).absolutePath()));
+        { QFile f(old); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("other"); }
+        migrateStorage();
+        QVERIFY(QFile::exists(old));
+        QVERIFY(!QSettings(current,QSettings::IniFormat).value("camera/mirror",true).toBool());
+        QVERIFY(!QFile::exists(home.filePath("data/omacom")));
+        QVERIFY(QFile::exists(moved+"/take.mp4"));
+        QLockFile recovered(moved+"/.lock");
+        QVERIFY(recovered.tryLock());
+
+        // A later launch of the old version can recreate both directories.
+        const auto oldCache=home.filePath("cache/omacom/monologue-tests/qmlcache");
+        const auto newCache=home.filePath("cache/Omacom/monologue-tests/qmlcache");
+        QVERIFY(QDir().mkpath(oldCache));
+        QVERIFY(QDir().mkpath(take));
+        const QMap<QString,QByteArray> files{
+            {oldCache+"/entry","old cache"}, {newCache+"/entry","new cache"},
+            {take+"/take.mp4","old take"}, {moved+"/take.mp4","new take"}
+        };
+        for(auto it=files.cbegin();it!=files.cend();++it) {
+            QFile f(it.key());
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(it.value()),it.value().size());
+        }
+        QFile destinationLock(moved+"/.lock");
+        QVERIFY(destinationLock.open(QIODevice::ReadOnly));
+        const auto contents=destinationLock.readAll();
+        QVERIFY(!contents.isEmpty());
+        destinationLock.close();
+        migrateStorage();
+        for(auto it=files.cbegin();it!=files.cend();++it) {
+            QFile f(it.key());
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(),it.value());
+        }
+        QVERIFY(destinationLock.open(QIODevice::ReadOnly));
+        QCOMPARE(destinationLock.readAll(),contents);
+        QVERIFY(!QFile::exists(take+"/.lock"));
+    }
     void formatSelection() {
         QList<media::Format> f{{{1920,1080},30,60,0}, {{3840,2160},15,15,0}, {{640,480},30,30,0}};
         QCOMPARE(media::bestFormat(f),1);
@@ -772,7 +843,7 @@ int main(int argc,char**argv) {
     QTemporaryDir config;
     qputenv("XDG_CONFIG_HOME",config.filePath("config").toUtf8());
     qputenv("XDG_DATA_HOME",config.filePath("data").toUtf8());
-    QGuiApplication app(argc,argv); app.setOrganizationName("omacom"); app.setApplicationName("monologue-tests");
+    QGuiApplication app(argc,argv); app.setOrganizationName("Omacom"); app.setApplicationName("monologue-tests");
     Tests tests; return QTest::qExec(&tests,argc,argv);
 }
 #include "backend_tests.moc"

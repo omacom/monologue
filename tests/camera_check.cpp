@@ -10,7 +10,7 @@
 int main(int argc,char**argv) {
     media::useFfmpeg();
     QGuiApplication app(argc,argv);
-    app.setOrganizationName("omacom"); app.setApplicationName("monologue-camera-check");
+    app.setOrganizationName("Omacom"); app.setApplicationName("monologue-camera-check");
     Backend backend;
     bool started=false; QString lastState;
     QObject::connect(&backend,&Backend::changed,&app,[&] {
