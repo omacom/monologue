@@ -98,6 +98,35 @@ private slots:
         QVERIFY(QFile::exists(moved+"/take.mp4"));
         QLockFile recovered(moved+"/.lock");
         QVERIFY(recovered.tryLock());
+
+        // A later launch of the old version can recreate both directories.
+        const auto oldCache=home.filePath("cache/omacom/monologue-tests/qmlcache");
+        const auto newCache=home.filePath("cache/Omacom/monologue-tests/qmlcache");
+        QVERIFY(QDir().mkpath(oldCache));
+        QVERIFY(QDir().mkpath(take));
+        const QMap<QString,QByteArray> files{
+            {oldCache+"/entry","old cache"}, {newCache+"/entry","new cache"},
+            {take+"/take.mp4","old take"}, {moved+"/take.mp4","new take"}
+        };
+        for(auto it=files.cbegin();it!=files.cend();++it) {
+            QFile f(it.key());
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(it.value()),it.value().size());
+        }
+        QFile destinationLock(moved+"/.lock");
+        QVERIFY(destinationLock.open(QIODevice::ReadOnly));
+        const auto contents=destinationLock.readAll();
+        QVERIFY(!contents.isEmpty());
+        destinationLock.close();
+        migrateStorage();
+        for(auto it=files.cbegin();it!=files.cend();++it) {
+            QFile f(it.key());
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(),it.value());
+        }
+        QVERIFY(destinationLock.open(QIODevice::ReadOnly));
+        QCOMPARE(destinationLock.readAll(),contents);
+        QVERIFY(!QFile::exists(take+"/.lock"));
     }
     void formatSelection() {
         QList<media::Format> f{{{1920,1080},30,60,0}, {{3840,2160},15,15,0}, {{640,480},30,30,0}};
