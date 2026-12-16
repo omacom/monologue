@@ -68,6 +68,18 @@ private slots:
         QCOMPARE(media::bestFormat({{{2560,1440},2,2,0}, {{1920,1080},5,5,0}, {{1920,1080},15,30,1}, {{1280,720},30,60,1}}), 2);
         // A camera whose every mode is slower than 15 fps still records at its largest size.
         QCOMPARE(media::bestFormat({{{1280,720},10,10,0}, {{640,480},10,12,0}}), 0);
+        // Apple Center Stage cameras advertise raw near-square sensor modes (3040x2880, 2880x2880),
+        // portrait rotations, and 4:3 crops alongside 1920x1080 widescreen.
+        QCOMPARE(media::bestFormat({
+            {{1920,1080},15,60,0}, {{1760,1328},15,30,0}, {{1552,1552},15,30,0},
+            {{1080,1920},15,30,0}, {{3040,2880},15,30,0}, {{2880,2880},15,30,0}
+        }), 0);
+        // A 4:3-only camera (e.g. Desk View) still picks its largest landscape mode over square/portrait.
+        QCOMPARE(media::bestFormat({{{1552,1552},15,30,0}, {{1920,1440},15,30,0}, {{1080,1920},15,30,0}}), 1);
+        // A camera with only square or portrait modes falls back to the largest usable mode.
+        QCOMPARE(media::bestFormat({{{1080,1920},15,30,0}, {{2880,2880},15,30,0}}), 1);
+        // A slow widescreen still mode never beats a smooth landscape video mode.
+        QCOMPARE(media::bestFormat({{{3840,2160},2,2,0}, {{1920,1440},15,30,0}}), 1);
     }
     void truncatedJpegIsSkipped() {
         // An MJPEG frame the camera cut short has no end-of-image marker.
@@ -761,6 +773,37 @@ private slots:
             QVERIFY2(std::abs(flashes[i]-expected)<.002,qPrintable(QString("Flash %1 at %2, expected %3").arg(i).arg(flashes[i]).arg(expected)));
             QVERIFY2(std::abs(flashes[i]-clicks[i])<.01,qPrintable(QString("Event %1: video %2, audio %3").arg(i).arg(flashes[i]).arg(clicks[i])));
         }
+    }
+    void writerMatchesMp4TimebaseAndAvoidsNearLosslessBloat() {
+        // Qt's FFmpeg encoder must not trigger an MP4 timescale rewrite (1/30 -> 1/15360)
+        // that feeds libx264 512x PTS deltas and collapses CRF 19 to ~QP 7.
+        QTemporaryDir directory; const auto path=directory.filePath("textured.mp4");
+        Writer writer; QSignalSpy ended(&writer,&Writer::finished), errors(&writer,&Writer::failed);
+        QImage image(640,360,QImage::Format_RGB32);
+        QVERIFY(writer.start(path,QVideoFrame(image).surfaceFormat(),30,{},0));
+        quint32 seed=0x12345678u;
+        for(int i=0;i<45;++i) {
+            for(int y=0;y<image.height();++y) {
+                auto *row=reinterpret_cast<QRgb*>(image.scanLine(y));
+                for(int x=0;x<image.width();++x) {
+                    seed=seed*1664525u+1013904223u;
+                    const int v=int((seed>>24)&0xFF);
+                    row[x]=qRgb(v,(v+x)&0xFF,(v+y)&0xFF);
+                }
+            }
+            writer.video(QVideoFrame(image),qRound64(i*1000000.0/30));
+            QTest::qWait(10);
+        }
+        writer.finish(); QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(),15000);
+        QVERIFY2(errors.isEmpty(),errors.isEmpty()?"":qPrintable(errors.first().first().toString()));
+        QProcess probe;
+        probe.start("ffprobe",{"-v","error","-select_streams","v:0","-show_entries","stream=time_base,bit_rate","-of","json",path});
+        QVERIFY(probe.waitForFinished()); QCOMPARE(probe.exitCode(),0);
+        const auto stream=QJsonDocument::fromJson(probe.readAllStandardOutput()).object()["streams"].toArray().first().toObject();
+        QCOMPARE(stream["time_base"].toString(),QString("1/30000"));
+        QVERIFY(media::normalizeMp4(path,30).isEmpty());
+        const auto verified=media::probe(path);
+        QVERIFY(verified.ok); QCOMPARE(verified.size,QSize(640,360));
     }
 };
 int main(int argc,char**argv) {

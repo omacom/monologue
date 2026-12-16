@@ -107,10 +107,24 @@ int media::bestFormat(const QList<Format> &formats) {
     bool videoRate = false;
     for (const auto &f : formats)
         if (usable(f) && f.maxFps >= 15) { videoRate = true; break; }
+    // Prefer standard widescreen (16:9, 16:10, 3:2), then standard landscape
+    // (4:3, 5:4), over near-square or portrait modes. Center Stage cameras
+    // advertise uncropped raw sensor modes (such as 3040x2880 with circular
+    // lens vignetting) and portrait rotations alongside 1920x1080.
+    auto shapeTier = [](const QSize &s) {
+        const qint64 w = s.width(), h = s.height();
+        if (w * 2 >= h * 3) return 2; // widescreen landscape (>= 1.5)
+        if (w * 4 >= h * 5) return 1; // standard landscape (>= 1.25)
+        return 0;                     // square, near-square, or portrait
+    };
+    int bestTier = -1;
+    for (const auto &f : formats)
+        if (usable(f) && (!videoRate || f.maxFps >= 15))
+            bestTier = std::max(bestTier, shapeTier(f.size));
     int best = -1;
     for (int i = 0; i < formats.size(); ++i) {
         const auto &f = formats[i];
-        if (!usable(f) || (videoRate && f.maxFps < 15)) continue;
+        if (!usable(f) || (videoRate && f.maxFps < 15) || shapeTier(f.size) < bestTier) continue;
         if (best < 0) { best = i; continue; }
         const auto &b = formats[best];
         const qint64 area = qint64(f.size.width()) * f.size.height();

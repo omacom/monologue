@@ -3,7 +3,7 @@
 A simple webcam recorder for Omarchy. Choose your camera and microphone once, then press **Space** to record. Press again to pause or resume the same take. Stop the take and it opens right away in a built-in editor: trim either end, cut ranges out of the middle, then **Save**.
 
 - Remembers camera and microphone by device ID; missing inputs never silently switch.
-- Automatically selects the camera's maximum advertised video resolution, preferring 30 fps at that resolution. A mode slower than 15 fps is skipped when a smoother one exists, so a still-size listing cannot outrank the video mode. Preview preserves the whole frame.
+- Automatically selects the camera's maximum advertised video resolution, preferring 30 fps at that resolution. Modes slower than 15 fps are skipped when a smoother one exists, and standard widescreen/landscape modes are preferred over uncropped square or portrait sensor modes, so a still-size or raw Center Stage listing cannot outrank the video mode. Preview preserves the whole frame.
 - Live microphone meter with peak hold and clipping indication, including while paused. No microphone playback through your speakers.
 - Explicit No audio option for silent recordings.
 - Mirrors the live preview, the way Zoom and FaceTime do, so you move as in a mirror; the recording keeps the camera's true picture, so text reads correctly. The toggle sits at the bottom right (or press M) and is remembered.
