@@ -307,8 +307,14 @@ bool Writer::start(const QString &path, const QVideoFrameFormat &format,
     }
     m_recorder.setMediaFormat(recordingFormat(audioFormat.isValid()));
     m_recorder.setVideoResolution(format.frameSize());
-    m_recorder.setVideoFrameRate(fps);
-    m_recorder.setQuality(QMediaRecorder::VeryHighQuality);
+    // Leave Qt's recorder/frame rate unset so Qt picks a 1/30000 timebase that
+    // the MP4 muxer preserves. Passing a fixed rate like 30 makes Qt open
+    // libx264 with 1/30 while the MP4 muxer changes the stream timebase to
+    // 1/15360, feeding 512x PTS deltas that collapse x264 CRF to ~QP 7 (~250 Mbps).
+    // Frame timestamps are still quantized to m_fps below and normalized on finish.
+    // HighQuality maps to CRF 21 on libx264 (and QP 25 on VA-API/NVENC), keeping
+    // software 1080p30 above real time where VeryHighQuality (CRF 19) stalls.
+    m_recorder.setQuality(QMediaRecorder::HighQuality);
     m_recorder.setAudioBitRate(192000);
     m_recorder.setOutputLocation(QUrl::fromLocalFile(path));
     m_recorder.record();
@@ -346,7 +352,7 @@ void Writer::videoAt(QVideoFrame frame, qint64 position, bool fromCamera) {
         frame = media::withFormat(frame, frame.surfaceFormat());
     frame.setStartTime(timestamp);
     frame.setEndTime(qRound64((frameIndex + 1) * 1000000.0 / m_fps));
-    frame.setStreamFrameRate(m_fps);
+    frame.setStreamFrameRate(0);
     m_lastVideo = timestamp;
     // Bounded native-frame references; never build an unbounded 4K frame queue.
     if (m_frames.size() >= 6) { fail(tr("Video encoding cannot keep up at this camera's maximum resolution, so the take was stopped.")); return; }
