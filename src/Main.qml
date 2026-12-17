@@ -16,6 +16,9 @@ ApplicationWindow {
     Material.theme: win.light ? Material.Light : Material.Dark
     readonly property bool light: theme.light
     Material.accent: theme.accent
+    // Omarchy's font at its text size, followed live like the colors.
+    font.family: theme.fontFamily
+    font.pixelSize: theme.textSize
     readonly property color accent: theme.accent
     readonly property color accentForeground: theme.foreground
     readonly property int cornerRadius: theme.radius
@@ -324,7 +327,6 @@ ApplicationWindow {
             Label {
                 required property int index
                 text: list.rows[Math.floor(index / 2)][index % 2]; font.pixelSize: 13
-                font.family: index % 2 ? Qt.application.font.family : "monospace"
                 color: index % 2 ? win.textColor : win.accent
             }
         }
@@ -482,7 +484,7 @@ ApplicationWindow {
                 Label {
                     Layout.preferredWidth: 90; horizontalAlignment: Text.AlignRight
                     text: win.finished ? win.preciseTime(editBar.playheadSec) : win.time(backend.duration)
-                    font.family: "monospace"; font.pixelSize: win.finished ? 13 : 18
+                    font.pixelSize: win.finished ? 13 : 18
                     color: win.finished ? win.dimColor : backend.state === "recording" ? win.textColor : backend.takeActive ? win.dimColor : win.faintColor
                 }
                 Shutter {
@@ -520,7 +522,7 @@ ApplicationWindow {
                     }
                     Label {
                         visible: win.finished; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-                        text: win.preciseTime(backend.keptDuration); font.family: "monospace"; font.pixelSize: 13; color: win.dimColor
+                        text: win.preciseTime(backend.keptDuration); font.pixelSize: 13; color: win.dimColor
                         ToolTip.visible: keptHover.hovered; ToolTip.text: qsTr("Length of all clips")
                         HoverHandler { id: keptHover }
                     }
