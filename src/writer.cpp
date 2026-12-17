@@ -14,16 +14,20 @@ namespace {
 // asks for 12-bit 4:4:4 and for packed 4:2:2 for 10-bit 4:2:2, both of which
 // H.264 NVENC rejects; Qt then falls back to software x264 at 4:4:4 or 4:2:2,
 // which cannot keep up at 4K and starves the audio queue. Hand the encoder
-// 8-bit 4:2:0 instead, so hardware encoders apply and software encoding stays
-// cheap. Webcams send their largest modes as MJPEG, which is decoded straight
-// to YUV. map() runs on Qt's encoder thread, keeping the work off the UI thread.
-class Yuv420FrameBuffer : public QAbstractVideoBuffer {
+// 8-bit 4:2:0 NV12 instead: VA-API drivers (AMD Mesa and Intel iHD) fail when
+// Qt uploads planar YUV420P surfaces to h264_vaapi, whereas NV12 works across
+// VA-API, NVENC, QSV, and software x264. Webcams send their largest modes as
+// MJPEG, which is decoded straight to YUV. map() runs on Qt's encoder thread,
+// keeping the work off the UI thread.
+class Nv12FrameBuffer : public QAbstractVideoBuffer {
 public:
     static bool converts(QVideoFrameFormat::PixelFormat format) {
         switch (format) {
         case QVideoFrameFormat::Format_Jpeg:
         case QVideoFrameFormat::Format_YUYV:
         case QVideoFrameFormat::Format_UYVY:
+        case QVideoFrameFormat::Format_YUV420P:
+        case QVideoFrameFormat::Format_YV12:
         case QVideoFrameFormat::Format_ARGB8888: case QVideoFrameFormat::Format_ARGB8888_Premultiplied:
         case QVideoFrameFormat::Format_XRGB8888: case QVideoFrameFormat::Format_BGRA8888:
         case QVideoFrameFormat::Format_BGRA8888_Premultiplied: case QVideoFrameFormat::Format_BGRX8888:
@@ -34,13 +38,16 @@ public:
             return false;
         }
     }
-    explicit Yuv420FrameBuffer(const QVideoFrame &source)
+    explicit Nv12FrameBuffer(const QVideoFrame &source)
         : m_source(source),
-          m_format(source.size(), QVideoFrameFormat::Format_YUV420P) {
+          m_format(source.size(), QVideoFrameFormat::Format_NV12) {
         const auto &surface = source.surfaceFormat();
         const auto pixelFormat = source.pixelFormat();
-        if (pixelFormat == QVideoFrameFormat::Format_YUYV || pixelFormat == QVideoFrameFormat::Format_UYVY) {
-            // Packed 4:2:2 keeps its sample values, so it keeps its colour labels too.
+        if (pixelFormat == QVideoFrameFormat::Format_YUYV ||
+            pixelFormat == QVideoFrameFormat::Format_UYVY ||
+            pixelFormat == QVideoFrameFormat::Format_YUV420P ||
+            pixelFormat == QVideoFrameFormat::Format_YV12) {
+            // YUV inputs keep their sample values, so they keep their colour labels too.
             m_format.setColorSpace(surface.colorSpace());
             m_format.setColorRange(surface.colorRange());
             m_format.setColorTransfer(surface.colorTransfer());
@@ -60,10 +67,9 @@ public:
         const int w=m_format.frameWidth(), h=m_format.frameHeight();
         const int cw=(w+1)/2, ch=(h+1)/2;
         uchar *base=reinterpret_cast<uchar*>(m_planes.data());
-        result.planeCount=3;
-        result.data[0]=base;                 result.bytesPerLine[0]=w;  result.dataSize[0]=w*h;
-        result.data[1]=base+w*h;             result.bytesPerLine[1]=cw; result.dataSize[1]=cw*ch;
-        result.data[2]=base+w*h+cw*ch;       result.bytesPerLine[2]=cw; result.dataSize[2]=cw*ch;
+        result.planeCount=2;
+        result.data[0]=base;                result.bytesPerLine[0]=w;    result.dataSize[0]=w*h;
+        result.data[1]=base+qsizetype(w)*h; result.bytesPerLine[1]=cw*2; result.dataSize[1]=cw*2*ch;
         return result;
     }
     void unmap() override {}
@@ -71,17 +77,19 @@ private:
     void convert() {
         const int w=m_format.frameWidth(), h=m_format.frameHeight();
         const int cw=(w+1)/2, ch=(h+1)/2;
-        m_planes=QByteArray(qsizetype(w)*h+2*qsizetype(cw)*ch, Qt::Uninitialized);
-        uchar *y=reinterpret_cast<uchar*>(m_planes.data()), *u=y+w*h, *v=u+cw*ch;
+        m_planes=QByteArray(qsizetype(w)*h+qsizetype(cw)*2*ch, Qt::Uninitialized);
+        uchar *y=reinterpret_cast<uchar*>(m_planes.data()), *uv=y+qsizetype(w)*h;
         bool converted=false;
         switch (m_source.pixelFormat()) {
-        case QVideoFrameFormat::Format_Jpeg: converted=fromJpeg(y,u,v); break;
-        case QVideoFrameFormat::Format_YUYV: converted=fromPacked(y,u,v,0,1,3); break;
-        case QVideoFrameFormat::Format_UYVY: converted=fromPacked(y,u,v,1,0,2); break;
-        default: converted=fromRgb(y,u,v); break;
+        case QVideoFrameFormat::Format_Jpeg: converted=fromJpeg(y,uv); break;
+        case QVideoFrameFormat::Format_YUYV: converted=fromPacked(y,uv,0,1,3); break;
+        case QVideoFrameFormat::Format_UYVY: converted=fromPacked(y,uv,1,0,2); break;
+        case QVideoFrameFormat::Format_YUV420P: converted=fromPlanarYuv420(y,uv,false); break;
+        case QVideoFrameFormat::Format_YV12: converted=fromPlanarYuv420(y,uv,true); break;
+        default: converted=fromRgb(y,uv); break;
         }
         // A corrupt webcam frame becomes neutral grey rather than failing the take.
-        if(!converted) { std::memset(y, 128, size_t(w)*h); std::memset(u, 128, size_t(cw)*ch*2); }
+        if(!converted) { std::memset(y, 128, size_t(w)*h); std::memset(uv, 128, size_t(cw)*2*ch); }
         m_source=QVideoFrame();
     }
     static tjhandle decoder() {
@@ -89,7 +97,7 @@ private:
             [](tjhandle h) { tj3Destroy(h); return 0; });
         return handle.get();
     }
-    bool fromJpeg(uchar *y, uchar *u, uchar *v) {
+    bool fromJpeg(uchar *y, uchar *uv) {
         const int w=m_format.frameWidth(), h=m_format.frameHeight();
         const int cw=(w+1)/2, ch=(h+1)/2;
         tjhandle tj=decoder();
@@ -102,19 +110,15 @@ private:
            tj3Get(tj, TJPARAM_JPEGWIDTH)==w && tj3Get(tj, TJPARAM_JPEGHEIGHT)==h) {
             const size_t size=size_t(mapped);
             const int subsamp=tj3Get(tj, TJPARAM_SUBSAMP);
-            if(subsamp==TJSAMP_420) {
-                unsigned char *planes[3]={y,u,v};
-                int strides[3]={w,cw,cw};
-                decoded=decodePlanes(tj, jpeg, size, planes, strides);
-            } else if(subsamp==TJSAMP_GRAY) {
+            if(subsamp==TJSAMP_GRAY) {
                 unsigned char *planes[3]={y,nullptr,nullptr};
                 int strides[3]={w,0,0};
                 decoded=decodePlanes(tj, jpeg, size, planes, strides);
-                std::memset(u, 128, size_t(cw)*ch*2);
+                std::memset(uv, 128, size_t(cw)*2*ch);
             } else if(subsamp>=0) {
                 const int sw=tj3YUVPlaneWidth(1, w, subsamp), sh=tj3YUVPlaneHeight(1, h, subsamp);
                 if(sw>0 && sh>0) {
-                    // Reuse a per-thread chroma scratch buffer instead of reallocating it on every non-4:2:0 JPEG frame.
+                    // Reuse a per-thread chroma scratch buffer instead of reallocating it on every JPEG frame.
                     thread_local QByteArray chroma;
                     const qsizetype needed=qsizetype(sw)*sh*2;
                     if(chroma.size()<needed) chroma.resize(needed);
@@ -122,7 +126,7 @@ private:
                     unsigned char *planes[3]={y,su,sv};
                     int strides[3]={w,sw,sw};
                     decoded=decodePlanes(tj, jpeg, size, planes, strides);
-                    if(decoded) { resample(su, sw, sh, u, cw, ch); resample(sv, sw, sh, v, cw, ch); }
+                    if(decoded) resampleChroma(su, sv, sw, sh, uv, cw, ch);
                 }
             }
         }
@@ -134,21 +138,61 @@ private:
         return tj3DecompressToYUVPlanes8(tj, jpeg, size, planes, strides)==0 ||
                tj3GetErrorCode(tj)==TJERR_WARNING;
     }
-    // Box-filter when the source has exactly twice the rows (4:2:2), else nearest.
-    static void resample(const uchar *src, int sw, int sh, uchar *dst, int dw, int dh) {
-        for(int row=0; row<dh; ++row) {
-            uchar *out=dst+qsizetype(row)*dw;
-            if(sw==dw && sh>=2*dh) {
-                const uchar *a=src+qsizetype(2*row)*sw, *b=a+sw;
-                for(int x=0; x<dw; ++x) out[x]=uchar((a[x]+b[x]+1)>>1);
+    static void interleaveChroma(const uchar *u, int uStride, const uchar *v, int vStride,
+                                 uchar *uv, int cw, int ch) {
+        for(int row=0; row<ch; ++row) {
+            const uchar *ru=u+qsizetype(row)*uStride, *rv=v+qsizetype(row)*vStride;
+            uchar *out=uv+qsizetype(row)*cw*2;
+            for(int x=0; x<cw; ++x) { out[x*2]=ru[x]; out[x*2+1]=rv[x]; }
+        }
+    }
+    // Box-filter when the source has twice the rows (4:2:2), else nearest, writing interleaved UV.
+    static void resampleChroma(const uchar *su, const uchar *sv, int sw, int sh, uchar *uv, int cw, int ch) {
+        if(sw==cw && sh==ch) { interleaveChroma(su, sw, sv, sw, uv, cw, ch); return; }
+        for(int row=0; row<ch; ++row) {
+            uchar *out=uv+qsizetype(row)*cw*2;
+            if(sw==cw && sh>=2*ch) {
+                const uchar *ua=su+qsizetype(2*row)*sw, *ub=ua+sw;
+                const uchar *va=sv+qsizetype(2*row)*sw, *vb=va+sw;
+                for(int x=0; x<cw; ++x) {
+                    out[x*2]=uchar((ua[x]+ub[x]+1)>>1);
+                    out[x*2+1]=uchar((va[x]+vb[x]+1)>>1);
+                }
             } else {
-                const uchar *line=src+qsizetype(std::min(sh-1, int(qint64(row)*sh/dh)))*sw;
-                for(int x=0; x<dw; ++x) out[x]=line[std::min(sw-1, int(qint64(x)*sw/dw))];
+                const int sy=std::min(sh-1, int(qint64(row)*sh/ch));
+                const uchar *ru=su+qsizetype(sy)*sw, *rv=sv+qsizetype(sy)*sw;
+                for(int x=0; x<cw; ++x) {
+                    const int sx=std::min(sw-1, int(qint64(x)*sw/cw));
+                    out[x*2]=ru[sx];
+                    out[x*2+1]=rv[sx];
+                }
             }
         }
     }
+    // Planar 4:2:0 (YUV420P or YV12): copy luma rows and interleave chroma planes.
+    bool fromPlanarYuv420(uchar *y, uchar *uv, bool swapChroma) {
+        if(!m_source.map(QVideoFrame::ReadOnly)) return false;
+        const int w=m_format.frameWidth(), h=m_format.frameHeight();
+        const int cw=(w+1)/2, ch=(h+1)/2;
+        const int uPlane=swapChroma ? 2 : 1, vPlane=swapChroma ? 1 : 2;
+        if(m_source.planeCount()<3) { m_source.unmap(); return false; }
+        const uchar *sy=m_source.bits(0), *su=m_source.bits(uPlane), *sv=m_source.bits(vPlane);
+        const int yStride=m_source.bytesPerLine(0), uStride=m_source.bytesPerLine(uPlane), vStride=m_source.bytesPerLine(vPlane);
+        if(!sy || !su || !sv || yStride<w || uStride<cw || vStride<cw ||
+           m_source.mappedBytes(0)<qsizetype(h)*yStride ||
+           m_source.mappedBytes(uPlane)<qsizetype(ch)*uStride ||
+           m_source.mappedBytes(vPlane)<qsizetype(ch)*vStride) {
+            m_source.unmap();
+            return false;
+        }
+        if(yStride==w) std::memcpy(y, sy, size_t(w)*h);
+        else for(int row=0; row<h; ++row) std::memcpy(y+qsizetype(row)*w, sy+qsizetype(row)*yStride, size_t(w));
+        interleaveChroma(su, uStride, sv, vStride, uv, cw, ch);
+        m_source.unmap();
+        return true;
+    }
     // Packed 4:2:2 (YUYV or UYVY): keep luma, average chroma over row pairs.
-    bool fromPacked(uchar *y, uchar *u, uchar *v, int y0, int u0, int v0) {
+    bool fromPacked(uchar *y, uchar *uv, int y0, int u0, int v0) {
         if(!m_source.map(QVideoFrame::ReadOnly)) return false;
         const int w=m_format.frameWidth(), h=m_format.frameHeight(), cw=(w+1)/2;
         const uchar *src=m_source.bits(0); const int stride=m_source.bytesPerLine(0);
@@ -159,10 +203,10 @@ private:
             for(int x=0; x<w; ++x) out[x]=line[x*2+y0];
             if(row&1) continue;
             const uchar *next=row+1<h ? line+stride : line;
-            uchar *ou=u+qsizetype(row/2)*cw, *ov=v+qsizetype(row/2)*cw;
+            uchar *ouv=uv+qsizetype(row/2)*cw*2;
             for(int x=0; x<cw; ++x) {
-                ou[x]=uchar((line[x*4+u0]+next[x*4+u0]+1)>>1);
-                ov[x]=uchar((line[x*4+v0]+next[x*4+v0]+1)>>1);
+                ouv[x*2]=uchar((line[x*4+u0]+next[x*4+u0]+1)>>1);
+                ouv[x*2+1]=uchar((line[x*4+v0]+next[x*4+v0]+1)>>1);
             }
         }
         m_source.unmap();
@@ -177,7 +221,7 @@ private:
         default: return false;
         }
     }
-    void convertRgb(const uchar *src, int stride, int r0, int g0, int b0, uchar *y, uchar *u, uchar *v) const {
+    void convertRgb(const uchar *src, int stride, int r0, int g0, int b0, uchar *y, uchar *uv) const {
         const int w=m_format.frameWidth(), h=m_format.frameHeight(), cw=(w+1)/2;
         for(int row=0; row<h; ++row) {
             const uchar *line=src+qsizetype(row)*stride;
@@ -188,32 +232,32 @@ private:
             }
             if(row&1) continue;
             const uchar *next=row+1<h ? line+stride : line;
-            uchar *ou=u+qsizetype(row/2)*cw, *ov=v+qsizetype(row/2)*cw;
+            uchar *ouv=uv+qsizetype(row/2)*cw*2;
             for(int x=0; x<cw; ++x) {
                 const int x0=2*x*4, x1=std::min(2*x+1, w-1)*4;
                 const int r=(line[x0+r0]+line[x1+r0]+next[x0+r0]+next[x1+r0]+2)>>2;
                 const int g=(line[x0+g0]+line[x1+g0]+next[x0+g0]+next[x1+g0]+2)>>2;
                 const int b=(line[x0+b0]+line[x1+b0]+next[x0+b0]+next[x1+b0]+2)>>2;
-                ou[x]=uchar(((-38*r-74*g+112*b+128)>>8)+128);
-                ov[x]=uchar(((112*r-94*g-18*b+128)>>8)+128);
+                ouv[x*2]=uchar(((-38*r-74*g+112*b+128)>>8)+128);
+                ouv[x*2+1]=uchar(((112*r-94*g-18*b+128)>>8)+128);
             }
         }
     }
     // RGB to limited-range BT.601; map directly when possible to avoid two full-frame QImage copies.
-    bool fromRgb(uchar *y, uchar *u, uchar *v) {
+    bool fromRgb(uchar *y, uchar *uv) {
         const int w=m_format.frameWidth(), h=m_format.frameHeight();
         int r0=0, g0=0, b0=0;
         if(rgbOffsets(m_source.pixelFormat(), r0, g0, b0) && m_source.map(QVideoFrame::ReadOnly)) {
             const uchar *src=m_source.bits(0);
             const int stride=m_source.bytesPerLine(0);
             const bool ok=src && stride>=w*4 && m_source.mappedBytes(0)>=qsizetype(h)*stride;
-            if(ok) convertRgb(src, stride, r0, g0, b0, y, u, v);
+            if(ok) convertRgb(src, stride, r0, g0, b0, y, uv);
             m_source.unmap();
             if(ok) return true;
         }
         const QImage image=m_source.toImage().convertToFormat(QImage::Format_RGBA8888);
         if(image.size()!=QSize(w,h)) return false;
-        convertRgb(image.constBits(), image.bytesPerLine(), 0, 1, 2, y, u, v);
+        convertRgb(image.constBits(), image.bytesPerLine(), 0, 1, 2, y, uv);
         return true;
     }
     QVideoFrame m_source;
@@ -289,6 +333,12 @@ static QMediaFormat recordingFormat(bool audio) {
     return f;
 }
 bool Writer::supported(bool audio) { return recordingFormat(audio).isSupported(QMediaFormat::Encode); }
+QVideoFrame Writer::prepareVideoFrame(const QVideoFrame &frame) {
+    if (Nv12FrameBuffer::converts(frame.pixelFormat()))
+        return QVideoFrame(std::make_unique<Nv12FrameBuffer>(frame));
+    // Independent timestamps for the recording copy, without touching the preview's frame.
+    return media::withFormat(frame, frame.surfaceFormat());
+}
 bool Writer::start(const QString &path, const QVideoFrameFormat &format,
                    double fps, const QAudioFormat &audioFormat, qint64 now) {
     m_clock.start(now);
@@ -339,11 +389,7 @@ void Writer::videoAt(QVideoFrame frame, qint64 position, bool fromCamera) {
     if (timestamp <= m_lastVideo) return;
     m_lastIndex = frameIndex;
     m_tailFrame = frame;
-    if (Yuv420FrameBuffer::converts(frame.pixelFormat()))
-        frame = QVideoFrame(std::make_unique<Yuv420FrameBuffer>(frame));
-    else
-        // Independent timestamps for the recording copy, without touching the preview's frame.
-        frame = media::withFormat(frame, frame.surfaceFormat());
+    frame = prepareVideoFrame(frame);
     frame.setStartTime(timestamp);
     frame.setEndTime(qRound64((frameIndex + 1) * 1000000.0 / m_fps));
     frame.setStreamFrameRate(m_fps);
