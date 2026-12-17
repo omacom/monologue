@@ -233,13 +233,15 @@ private slots:
         QVERIFY(QFile::remove(d.filePath("two/colors.toml"))); QTRY_COMPARE(theme.accent(),QString("#FFD60A"));
     }
     void liveTextSize() {
-        QTemporaryDir directory; QDir(directory.path()).mkpath("theme");
+        // A directory of its own, so the parent the Theme watches is quiet.
+        QTemporaryDir temp; QDir directory(temp.filePath("current")); QVERIFY(directory.mkpath("theme"));
         auto write=[](const QString &path,const QByteArray &data) { QFile f(path); return f.open(QIODevice::WriteOnly) && f.write(data)==data.size(); };
-        Theme fallback(directory.filePath("none")); QCOMPARE(fallback.textSize(),12); QCOMPARE(fallback.fontFamily(),QString("monospace"));
+        Theme fallback(temp.filePath("none")); QCOMPARE(fallback.textSize(),12); QCOMPARE(fallback.fontFamily(),QString("monospace"));
         QVERIFY(write(directory.filePath("theme/shell.toml"),"[bar]\nbase-size = 99\n\n[font]\n# base-size = 20\nbase-size = 13\n"));
         Theme theme(directory.path()); QCOMPARE(theme.textSize(),13); QCOMPARE(QGuiApplication::font().pixelSize(),13);
         QVERIFY(write(directory.filePath("shell.toml"),"[font]\nbase-size = 16\n")); QTRY_COMPARE(theme.textSize(),16); QCOMPARE(QGuiApplication::font().pixelSize(),16);
         QVERIFY(QFile::remove(directory.filePath("shell.toml"))); QTRY_COMPARE(theme.textSize(),13);
+        QVERIFY(write(directory.filePath("theme/shell.toml"),"[font]\nbase-size = 14\n")); QTRY_COMPARE(theme.textSize(),14);
     }
     void liveSystemFont() {
         // Any installed family other than the one monospace names will do.
@@ -249,7 +251,7 @@ private slots:
         QTemporaryDir directory;
         // main() points XDG_CONFIG_HOME, which fontconfig reads too, at a directory of the test's own.
         const QString fontconfig=QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)+"/fontconfig";
-        QVERIFY(QDir().mkpath(fontconfig)); const auto cleanup=qScopeGuard([fontconfig] { QDir(fontconfig).removeRecursively(); });
+        const auto cleanup=qScopeGuard([fontconfig] { QDir(fontconfig).removeRecursively(); });
         auto write=[](const QString &path,const QByteArray &data) { QFile f(path); return f.open(QIODevice::WriteOnly) && f.write(data)==data.size(); };
         Theme theme(directory.path()); QCOMPARE(theme.fontFamily(),QString("monospace"));
         // As `omarchy font set` writes it. fontconfig may spell the family its own way, so compare what Qt makes of it.

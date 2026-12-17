@@ -123,10 +123,12 @@ void Theme::reload() {
     QString ancestor = m_directory;
     while (!QFileInfo::exists(ancestor) && ancestor != "/") ancestor = QFileInfo(ancestor).absolutePath();
     // `omarchy font set` rewrites fonts.conf and `omarchy display text size`
-    // replaces shell.toml, so those are watched beside the theme.
+    // replaces shell.toml, so those are watched beside the theme. The
+    // fontconfig directory is made if missing, so a first fonts.conf is seen.
     const QString fontconfig = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/fontconfig";
+    QDir().mkpath(fontconfig);
     QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
-                           m_directory + "/theme", m_directory + "/theme/colors.toml",
+                           m_directory + "/theme", m_directory + "/theme/colors.toml", m_directory + "/theme/shell.toml",
                            QFileInfo(m_shellConfig).absolutePath(), m_shellConfig,
                            fontconfig, fontconfig + "/fonts.conf"};
     candidates.removeDuplicates();
