@@ -88,13 +88,21 @@ bool media::completeFrame(const QVideoFrame &frame) {
     mapped.unmap();
     return complete;
 }
+QByteArray media::hwDeviceTypes(const QString &nvidiaModulePath, const QString &nvidiaControlPath) {
+    return (QFileInfo::exists(nvidiaModulePath) || QFileInfo::exists(nvidiaControlPath))
+        ? QByteArrayLiteral("cuda,vaapi")
+        : QByteArrayLiteral("vaapi");
+}
 void media::useFfmpeg() {
     qputenv("QT_MEDIA_BACKEND", "ffmpeg");
     // Loading the backend tries every hardware API before returning, about two
     // seconds before the window can show, Vulkan alone most of one. Recording
-    // only needs the APIs behind NVENC (CUDA) and Intel and AMD's encoders (VA-API).
+    // only needs the APIs behind NVENC (CUDA) and Intel and AMD's encoders
+    // (VA-API), and CUDA is only listed when the NVIDIA driver is present so
+    // libcuda.so from nvidia-utils does not stall encoder startup on non-NVIDIA machines.
+    const QByteArray deviceTypes = hwDeviceTypes();
     for (const char *variable : {"QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", "QT_FFMPEG_DECODING_HW_DEVICE_TYPES"})
-        if (!qEnvironmentVariableIsSet(variable)) qputenv(variable, "cuda,vaapi");
+        if (!qEnvironmentVariableIsSet(variable)) qputenv(variable, deviceTypes);
 }
 double media::targetFps(double minimum, double maximum) { return std::clamp(30.0, minimum, maximum); }
 int media::bestFormat(const QList<Format> &formats) {

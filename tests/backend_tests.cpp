@@ -102,6 +102,56 @@ private slots:
         QCOMPARE(frame.startTime(),1234); QCOMPARE(frame.endTime(),5678);
         QCOMPARE(frame.toImage().size(),QSize(4,4));
     }
+    void ffmpegHwDeviceTypes() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString missingModule=dir.filePath("missing-module");
+        const QString missingControl=dir.filePath("missing-nvidiactl");
+        QCOMPARE(media::hwDeviceTypes(missingModule,missingControl),QByteArray("vaapi"));
+
+        const QString moduleDir=dir.filePath("nvidia");
+        QVERIFY(QDir().mkpath(moduleDir));
+        QCOMPARE(media::hwDeviceTypes(moduleDir,missingControl),QByteArray("cuda,vaapi"));
+
+        const QString controlFile=dir.filePath("nvidiactl");
+        { QFile f(controlFile); QVERIFY(f.open(QIODevice::WriteOnly)); }
+        QCOMPARE(media::hwDeviceTypes(missingModule,controlFile),QByteArray("cuda,vaapi"));
+        QCOMPARE(media::hwDeviceTypes(moduleDir,controlFile),QByteArray("cuda,vaapi"));
+
+        struct SavedEnv { const char *name; bool set; QByteArray value; };
+        const QList<SavedEnv> saved{
+            {"QT_MEDIA_BACKEND",qEnvironmentVariableIsSet("QT_MEDIA_BACKEND"),qgetenv("QT_MEDIA_BACKEND")},
+            {"QT_FFMPEG_ENCODING_HW_DEVICE_TYPES",qEnvironmentVariableIsSet("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES"),qgetenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES")},
+            {"QT_FFMPEG_DECODING_HW_DEVICE_TYPES",qEnvironmentVariableIsSet("QT_FFMPEG_DECODING_HW_DEVICE_TYPES"),qgetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES")},
+        };
+        const auto restore=qScopeGuard([saved] {
+            for(const auto &var:saved) {
+                if(var.set) qputenv(var.name,var.value);
+                else qunsetenv(var.name);
+            }
+        });
+
+        qunsetenv("QT_MEDIA_BACKEND");
+        qunsetenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES");
+        qunsetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES");
+        media::useFfmpeg();
+        const QByteArray expected=media::hwDeviceTypes();
+        QCOMPARE(qgetenv("QT_MEDIA_BACKEND"),QByteArray("ffmpeg"));
+        QCOMPARE(qgetenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES"),expected);
+        QCOMPARE(qgetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES"),expected);
+
+        qputenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES","vulkan");
+        qunsetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES");
+        media::useFfmpeg();
+        QCOMPARE(qgetenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES"),QByteArray("vulkan"));
+        QCOMPARE(qgetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES"),expected);
+
+        qunsetenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES");
+        qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES","qsv");
+        media::useFfmpeg();
+        QCOMPARE(qgetenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES"),expected);
+        QCOMPARE(qgetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES"),QByteArray("qsv"));
+    }
     void clockExcludesPauses() {
         TakeClock c;
         c.pause(500000); QCOMPARE(c.pausedAt(),qint64(-1));
