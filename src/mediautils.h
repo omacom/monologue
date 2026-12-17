@@ -1,5 +1,6 @@
 #pragma once
 #include <QAudioFormat>
+#include <QByteArray>
 #include <QCameraDevice>
 #include <QJsonObject>
 #include <QString>
@@ -22,6 +23,9 @@ QVideoFrame withFormat(const QVideoFrame &source, const QVideoFrameFormat &forma
 bool completeJpeg(const uchar *data, qsizetype size);
 // False for an MJPEG frame the camera cut short; other frames always pass.
 bool completeFrame(const QVideoFrame &frame);
+// Hardware device types for Qt's FFmpeg backend: CUDA only when the NVIDIA driver is present, plus VA-API.
+QByteArray hwDeviceTypes(const QString &nvidiaModulePath = QStringLiteral("/sys/module/nvidia"),
+                         const QString &nvidiaControlPath = QStringLiteral("/dev/nvidiactl"));
 // Chooses Qt's FFmpeg backend, which takes custom timestamped frames, before anything loads it.
 void useFfmpeg();
 double targetFps(double minimum, double maximum);
