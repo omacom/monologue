@@ -694,6 +694,51 @@ private slots:
         QVERIFY(probe.waitForFinished());
         QCOMPARE(QString::fromUtf8(probe.readAllStandardOutput()).trimmed(),QString("yuv420p,bt709"));
     }
+    void planarYuv420RecordsAsNv12() {
+        // Planar 4:2:0 frames (YUV420P and YV12) must convert to NV12 so VA-API
+        // encoders accept them, preserving colour metadata and non-grey chroma.
+        struct Case { QVideoFrameFormat::PixelFormat format; bool swapChroma; const char *name; };
+        const Case cases[]{
+            {QVideoFrameFormat::Format_YUV420P, false, "yuv420p.mp4"},
+            {QVideoFrameFormat::Format_YV12, true, "yv12.mp4"},
+        };
+        QTemporaryDir directory;
+        for(const auto &c:cases) {
+            const auto path=directory.filePath(c.name);
+            QVideoFrameFormat format(QSize(320,240),c.format);
+            format.setColorSpace(QVideoFrameFormat::ColorSpace_BT709);
+            format.setColorRange(QVideoFrameFormat::ColorRange_Video);
+            Writer writer; QSignalSpy ended(&writer,&Writer::finished), errors(&writer,&Writer::failed);
+            QVERIFY(writer.start(path,format,30,QAudioFormat(),0));
+            for(int i=0;i<10;++i) {
+                QVideoFrame frame(format); QVERIFY(frame.map(QVideoFrame::WriteOnly));
+                QCOMPARE(frame.planeCount(),3);
+                const int uPlane=c.swapChroma?2:1, vPlane=c.swapChroma?1:2;
+                for(int y=0;y<240;++y) std::memset(frame.bits(0)+qsizetype(y)*frame.bytesPerLine(0),128,320);
+                for(int y=0;y<120;++y) {
+                    std::memset(frame.bits(uPlane)+qsizetype(y)*frame.bytesPerLine(uPlane),60,160);
+                    std::memset(frame.bits(vPlane)+qsizetype(y)*frame.bytesPerLine(vPlane),200,160);
+                }
+                frame.unmap();
+                writer.video(frame,qRound64(i*1000000.0/30));
+                QTest::qWait(33);
+            }
+            writer.pause(333333); writer.finish(); QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(),15000);
+            QVERIFY2(errors.isEmpty(),errors.isEmpty()?"":qPrintable(errors.first().first().toString()));
+            const auto p=media::probe(path); QVERIFY2(p.ok,qPrintable(p.error));
+            QCOMPARE(p.size,QSize(320,240)); QVERIFY(!p.audio);
+            QProcess probe;
+            probe.start("ffprobe",{"-v","error","-select_streams","v:0","-show_entries","stream=pix_fmt,color_space","-of","csv=p=0",path});
+            QVERIFY(probe.waitForFinished()); QCOMPARE(probe.exitCode(),0);
+            QCOMPARE(QString::fromUtf8(probe.readAllStandardOutput()).trimmed(),QString("yuv420p,bt709"));
+            QProcess pixels;
+            pixels.start("ffmpeg",{"-v","error","-i",path,"-frames:v","1","-vf","scale=1:1","-pix_fmt","rgb24","-f","rawvideo","-"});
+            QVERIFY(pixels.waitForFinished()); QCOMPARE(pixels.exitCode(),0);
+            const auto rgb=pixels.readAllStandardOutput(); QCOMPARE(rgb.size(),3);
+            QVERIFY2(quint8(rgb[0])>200 && quint8(rgb[1])>60 && quint8(rgb[1])<160 && quint8(rgb[2])<40,
+                     qPrintable(QString("%1: %2").arg(c.name,QString::fromLatin1(rgb.toHex()))));
+        }
+    }
     void delayedCaptureStaysInSync() {
         QTemporaryDir directory;
         const auto path=directory.filePath("sync.mp4");
