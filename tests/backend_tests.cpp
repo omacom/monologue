@@ -708,19 +708,44 @@ private slots:
             QVideoFrameFormat format(QSize(320,240),c.format);
             format.setColorSpace(QVideoFrameFormat::ColorSpace_BT709);
             format.setColorRange(QVideoFrameFormat::ColorRange_Video);
+            const auto makePlanar=[&] {
+                QVideoFrame frame(format);
+                if(frame.map(QVideoFrame::WriteOnly)) {
+                    const int uPlane=c.swapChroma?2:1, vPlane=c.swapChroma?1:2;
+                    for(int y=0;y<240;++y) std::memset(frame.bits(0)+qsizetype(y)*frame.bytesPerLine(0),128,320);
+                    for(int y=0;y<120;++y) {
+                        std::memset(frame.bits(uPlane)+qsizetype(y)*frame.bytesPerLine(uPlane),60,160);
+                        std::memset(frame.bits(vPlane)+qsizetype(y)*frame.bytesPerLine(vPlane),200,160);
+                    }
+                    frame.unmap();
+                }
+                return frame;
+            };
+            {
+                QVideoFrame source=makePlanar();
+                QVERIFY(source.map(QVideoFrame::ReadOnly));
+                QCOMPARE(source.planeCount(),3);
+                source.unmap();
+                QVideoFrame converted=Writer::prepareVideoFrame(source);
+                QCOMPARE(converted.pixelFormat(),QVideoFrameFormat::Format_NV12);
+                QCOMPARE(converted.surfaceFormat().colorSpace(),QVideoFrameFormat::ColorSpace_BT709);
+                QCOMPARE(converted.surfaceFormat().colorRange(),QVideoFrameFormat::ColorRange_Video);
+                QVERIFY(converted.map(QVideoFrame::ReadOnly));
+                QCOMPARE(converted.planeCount(),2);
+                QCOMPARE(converted.bytesPerLine(0),320);
+                QCOMPARE(converted.bytesPerLine(1),320);
+                QCOMPARE(converted.bits(0)[0],uchar(128));
+                QCOMPARE(converted.bits(0)[qsizetype(239)*320+319],uchar(128));
+                QCOMPARE(converted.bits(1)[0],uchar(60));
+                QCOMPARE(converted.bits(1)[1],uchar(200));
+                QCOMPARE(converted.bits(1)[qsizetype(119)*320+318],uchar(60));
+                QCOMPARE(converted.bits(1)[qsizetype(119)*320+319],uchar(200));
+                converted.unmap();
+            }
             Writer writer; QSignalSpy ended(&writer,&Writer::finished), errors(&writer,&Writer::failed);
             QVERIFY(writer.start(path,format,30,QAudioFormat(),0));
             for(int i=0;i<10;++i) {
-                QVideoFrame frame(format); QVERIFY(frame.map(QVideoFrame::WriteOnly));
-                QCOMPARE(frame.planeCount(),3);
-                const int uPlane=c.swapChroma?2:1, vPlane=c.swapChroma?1:2;
-                for(int y=0;y<240;++y) std::memset(frame.bits(0)+qsizetype(y)*frame.bytesPerLine(0),128,320);
-                for(int y=0;y<120;++y) {
-                    std::memset(frame.bits(uPlane)+qsizetype(y)*frame.bytesPerLine(uPlane),60,160);
-                    std::memset(frame.bits(vPlane)+qsizetype(y)*frame.bytesPerLine(vPlane),200,160);
-                }
-                frame.unmap();
-                writer.video(frame,qRound64(i*1000000.0/30));
+                writer.video(makePlanar(),qRound64(i*1000000.0/30));
                 QTest::qWait(33);
             }
             writer.pause(333333); writer.finish(); QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(),15000);
@@ -738,6 +763,35 @@ private slots:
             QVERIFY2(quint8(rgb[0])>200 && quint8(rgb[1])>60 && quint8(rgb[1])<160 && quint8(rgb[2])<40,
                      qPrintable(QString("%1: %2").arg(c.name,QString::fromLatin1(rgb.toHex()))));
         }
+        // Frames already in NV12 pass through without re-converting.
+        QVideoFrameFormat nv12Format(QSize(320,240),QVideoFrameFormat::Format_NV12);
+        nv12Format.setColorSpace(QVideoFrameFormat::ColorSpace_BT709);
+        nv12Format.setColorRange(QVideoFrameFormat::ColorRange_Video);
+        QVideoFrame nv12(nv12Format);
+        QVERIFY(nv12.map(QVideoFrame::WriteOnly));
+        QCOMPARE(nv12.planeCount(),2);
+        uchar *origY=nv12.bits(0), *origUv=nv12.bits(1);
+        const int origYStride=nv12.bytesPerLine(0), origUvStride=nv12.bytesPerLine(1);
+        for(int y=0;y<240;++y) std::memset(origY+qsizetype(y)*origYStride,128,320);
+        for(int y=0;y<120;++y) {
+            uchar *row=origUv+qsizetype(y)*origUvStride;
+            for(int x=0;x<160;++x) { row[x*2]=60; row[x*2+1]=200; }
+        }
+        nv12.unmap();
+        QVideoFrame passed=Writer::prepareVideoFrame(nv12);
+        QCOMPARE(passed.pixelFormat(),QVideoFrameFormat::Format_NV12);
+        QCOMPARE(passed.surfaceFormat().colorSpace(),QVideoFrameFormat::ColorSpace_BT709);
+        QCOMPARE(passed.surfaceFormat().colorRange(),QVideoFrameFormat::ColorRange_Video);
+        QVERIFY(passed.map(QVideoFrame::ReadOnly));
+        QCOMPARE(passed.planeCount(),2);
+        QCOMPARE(passed.bytesPerLine(0),origYStride);
+        QCOMPARE(passed.bytesPerLine(1),origUvStride);
+        QCOMPARE(passed.bits(0),origY);
+        QCOMPARE(passed.bits(1),origUv);
+        QCOMPARE(passed.bits(0)[0],uchar(128));
+        QCOMPARE(passed.bits(1)[0],uchar(60));
+        QCOMPARE(passed.bits(1)[1],uchar(200));
+        passed.unmap();
     }
     void delayedCaptureStaysInSync() {
         QTemporaryDir directory;

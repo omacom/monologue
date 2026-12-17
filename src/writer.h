@@ -48,6 +48,7 @@ public:
     bool timedOut() const { return m_timedOut; }
     QList<qint64> joins() const { return m_clock.joins(); }
     static bool supported(bool audio);
+    static QVideoFrame prepareVideoFrame(const QVideoFrame &frame);
 signals:
     void finished();
     void failed(const QString &message);

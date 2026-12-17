@@ -333,6 +333,12 @@ static QMediaFormat recordingFormat(bool audio) {
     return f;
 }
 bool Writer::supported(bool audio) { return recordingFormat(audio).isSupported(QMediaFormat::Encode); }
+QVideoFrame Writer::prepareVideoFrame(const QVideoFrame &frame) {
+    if (Nv12FrameBuffer::converts(frame.pixelFormat()))
+        return QVideoFrame(std::make_unique<Nv12FrameBuffer>(frame));
+    // Independent timestamps for the recording copy, without touching the preview's frame.
+    return media::withFormat(frame, frame.surfaceFormat());
+}
 bool Writer::start(const QString &path, const QVideoFrameFormat &format,
                    double fps, const QAudioFormat &audioFormat, qint64 now) {
     m_clock.start(now);
@@ -383,11 +389,7 @@ void Writer::videoAt(QVideoFrame frame, qint64 position, bool fromCamera) {
     if (timestamp <= m_lastVideo) return;
     m_lastIndex = frameIndex;
     m_tailFrame = frame;
-    if (Nv12FrameBuffer::converts(frame.pixelFormat()))
-        frame = QVideoFrame(std::make_unique<Nv12FrameBuffer>(frame));
-    else
-        // Independent timestamps for the recording copy, without touching the preview's frame.
-        frame = media::withFormat(frame, frame.surfaceFormat());
+    frame = prepareVideoFrame(frame);
     frame.setStartTime(timestamp);
     frame.setEndTime(qRound64((frameIndex + 1) * 1000000.0 / m_fps));
     frame.setStreamFrameRate(m_fps);
