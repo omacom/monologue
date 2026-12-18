@@ -10,6 +10,9 @@
 #include <turbojpeg.h>
 
 namespace {
+constexpr int videoQueueLimit = 6;
+constexpr qint64 audioQueueLimitUs = 500000;
+
 // Qt chooses the encoder's input format from the source frame's. For RGB it
 // asks for 12-bit 4:4:4 and for packed 4:2:2 for 10-bit 4:2:2, both of which
 // H.264 NVENC rejects; Qt then falls back to software x264 at 4:4:4 or 4:2:2,
@@ -311,6 +314,7 @@ bool Writer::start(const QString &path, const QVideoFrameFormat &format,
     m_recorder.setQuality(QMediaRecorder::VeryHighQuality);
     m_recorder.setAudioBitRate(192000);
     m_recorder.setOutputLocation(QUrl::fromLocalFile(path));
+    m_encoderStartup.start();
     m_recorder.record();
     return !m_failed;
 }
@@ -348,8 +352,8 @@ void Writer::videoAt(QVideoFrame frame, qint64 position, bool fromCamera) {
     frame.setEndTime(qRound64((frameIndex + 1) * 1000000.0 / m_fps));
     frame.setStreamFrameRate(m_fps);
     m_lastVideo = timestamp;
-    // Bounded native-frame references; never build an unbounded 4K frame queue.
-    if (m_frames.size() >= 6) { fail(tr("Video encoding cannot keep up at this camera's maximum resolution, so the take was stopped.")); return; }
+    const int limit = m_encoderStartup.isValid() ? 60 : videoQueueLimit;
+    if (m_frames.size() >= limit) { fail(tr("Video encoding cannot keep up at this camera's maximum resolution, so the take was stopped.")); return; }
     m_frames.enqueue(frame);
     drain();
 }
@@ -392,7 +396,8 @@ void Writer::appendAudio(const QByteArray &data) {
     QAudioBuffer buffer(data, m_audioFormat, m_audioFormat.durationForFrames(m_audioFramesWritten));
     m_audioFramesWritten += buffer.frameCount();
     m_queuedAudioUs += buffer.duration();
-    if (m_queuedAudioUs > 500000) { fail(tr("Audio encoding cannot keep up, so the take was stopped.")); return; }
+    const qint64 limit = m_encoderStartup.isValid() ? 2000000 : audioQueueLimitUs;
+    if (m_queuedAudioUs > limit) { fail(tr("Audio encoding cannot keep up, so the take was stopped.")); return; }
     m_buffers.enqueue(buffer);
     drain();
 }
@@ -413,6 +418,10 @@ void Writer::drain() {
         }
     }
     m_draining = false;
+    // Give the encoder two seconds to open and let the startup backlog drain.
+    if (m_encoderStartup.isValid() && m_encoderStartup.hasExpired(2000) &&
+        m_frames.size() < videoQueueLimit && m_queuedAudioUs <= audioQueueLimitUs)
+        m_encoderStartup.invalidate();
     if (!m_failed && m_stopping && m_frames.isEmpty() && m_buffers.isEmpty()) m_recorder.stop();
 }
 void Writer::finish() {
