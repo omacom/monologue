@@ -53,7 +53,6 @@ signals:
     void finished();
     void failed(const QString &message);
 private:
-    bool startingEncoder() const;
     void drain();
     void fail(const QString &message);
     void emitFinished();

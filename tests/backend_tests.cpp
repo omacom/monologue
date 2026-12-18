@@ -351,11 +351,16 @@ private slots:
     }
     void encoderStartup_data() {
         QTest::addColumn<int>("delayedFrame");
-        QTest::newRow("startup")<<0;
-        QTest::newRow("already-recording")<<60;
+        QTest::addColumn<unsigned long>("stallMs");
+        QTest::addColumn<unsigned long>("frameMs");
+        QTest::newRow("startup")<<0<<1000UL<<0UL;
+        QTest::newRow("draining-startup")<<0<<1750UL<<20UL;
+        QTest::newRow("already-recording")<<60<<1000UL<<0UL;
     }
     void encoderStartup() {
         QFETCH(int,delayedFrame);
+        QFETCH(unsigned long,stallMs);
+        QFETCH(unsigned long,frameMs);
         QTemporaryDir directory;
         Writer writer; QSignalSpy ended(&writer,&Writer::finished), errors(&writer,&Writer::failed);
         QAudioFormat audio; audio.setSampleRate(48000); audio.setChannelCount(1); audio.setSampleFormat(QAudioFormat::Int16);
@@ -368,7 +373,7 @@ private slots:
         for(int i=0;i<90;++i) {
             if(i<=delayedFrame) QVERIFY(errors.isEmpty());
             if(!errors.isEmpty()) break;
-            writer.video(QVideoFrame(std::make_unique<JpegBuffer>(jpeg,image.size(),i==delayedFrame?1000:0)),i*1000000LL/30);
+            writer.video(QVideoFrame(std::make_unique<JpegBuffer>(jpeg,image.size(),i==delayedFrame?stallMs:frameMs)),i*1000000LL/30);
             writer.audio(QByteArray(1600*2,0),i*1000000LL/30);
             QTest::qWait(35);
         }
