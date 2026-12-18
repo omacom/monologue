@@ -339,19 +339,33 @@ private slots:
         QVERIFY(writer.start(directory.filePath("take.mp4"),format,30,audio,0));
         // Delay real frame mapping on Qt's encoder thread, without replacing the encoder.
         // Startup must retain the whole take, but a later stall must still trip backpressure.
-        for(int i=0;i<90 && errors.isEmpty();++i) {
+        for(int i=0;i<90;++i) {
+            if(i<=delayedFrame) QVERIFY(errors.isEmpty());
+            if(!errors.isEmpty()) break;
             writer.video(QVideoFrame(std::make_unique<JpegBuffer>(jpeg,image.size(),i==delayedFrame?1000:0)),i*1000000LL/30);
             writer.audio(QByteArray(1600*2,0),i*1000000LL/30);
             QTest::qWait(35);
         }
         writer.finish(); QTRY_VERIFY_WITH_TIMEOUT(ended.count()>0,15000);
-        if(delayedFrame) { QVERIFY(!errors.isEmpty()); return; }
+        if(delayedFrame) {
+            QCOMPARE(errors.count(),1);
+            QCOMPARE(errors.first().first().toString(),QString("Video encoding cannot keep up at this camera's maximum resolution, so the take was stopped."));
+            return;
+        }
         QVERIFY2(errors.isEmpty(),errors.isEmpty()?"":qPrintable(errors.first().first().toString()));
         auto p=media::probe(directory.filePath("take.mp4")); QVERIFY2(p.ok,qPrintable(p.error));
         QVERIFY(p.audio); QVERIFY(std::abs(p.duration-3)<.1);
-        QProcess frames; frames.start("ffprobe",{"-v","error","-select_streams","v","-show_entries","stream=nb_frames","-of","csv=p=0",directory.filePath("take.mp4")});
-        QVERIFY(frames.waitForFinished()); QCOMPARE(frames.exitCode(),0);
-        QCOMPARE(frames.readAllStandardOutput().trimmed().toInt(),90);
+        QProcess streams; streams.start("ffprobe",{"-v","error","-show_entries","stream=codec_type,nb_frames,duration","-of","json",directory.filePath("take.mp4")});
+        QVERIFY(streams.waitForFinished()); QCOMPARE(streams.exitCode(),0);
+        int videoFrames=0;
+        double audioDuration=0;
+        for(const auto &entry:QJsonDocument::fromJson(streams.readAllStandardOutput()).object()["streams"].toArray()) {
+            const auto stream=entry.toObject();
+            if(stream["codec_type"]=="video") videoFrames=stream["nb_frames"].toString().toInt();
+            if(stream["codec_type"]=="audio") audioDuration=stream["duration"].toString().toDouble();
+        }
+        QCOMPARE(videoFrames,90);
+        QVERIFY2(std::abs(audioDuration-3)<.1,qPrintable(QString::number(audioDuration)));
     }
     void recoveryAndSave() {
         const auto directory=leaveTake("00000000-0000-0000-0000-000000000001",fixture.filePath("fixture.mp4"));
