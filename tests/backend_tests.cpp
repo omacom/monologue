@@ -1,4 +1,5 @@
 #include <linux/videodev2.h>
+#include <spa/buffer/buffer.h>
 #include <QtTest>
 #include <QScopeGuard>
 #include <cstring>
@@ -68,6 +69,36 @@ private slots:
         QCOMPARE(media::bestFormat({{{2560,1440},2,2,0}, {{1920,1080},5,5,0}, {{1920,1080},15,30,1}, {{1280,720},30,60,1}}), 2);
         // A camera whose every mode is slower than 15 fps still records at its largest size.
         QCOMPARE(media::bestFormat({{{1280,720},10,10,0}, {{640,480},10,12,0}}), 0);
+    }
+    void truncatedPipeWireFrameIsSkipped() {
+        constexpr uint32_t rowBytes=8, stride=12;
+        QByteArray storage(64,'a');
+        storage[4+stride]='b';
+        spa_chunk chunk{};
+        chunk.offset=4;
+        chunk.stride=stride;
+        chunk.size=stride+rowBytes;
+        spa_data data{};
+        data.data=storage.data();
+        data.maxsize=32;
+        data.chunk=&chunk;
+        const QVideoFrameFormat format({2,2},QVideoFrameFormat::Format_BGRX8888);
+        auto frame=media::copyPipeWireFrame(data,format);
+        QVERIFY(frame.map(QVideoFrame::ReadOnly));
+        QCOMPARE(frame.bits(0)[frame.bytesPerLine(0)],uchar('b'));
+        frame.unmap();
+
+        chunk.offset+=data.maxsize;
+        frame=media::copyPipeWireFrame(data,format);
+        QVERIFY(frame.map(QVideoFrame::ReadOnly));
+        QCOMPARE(frame.bits(0)[frame.bytesPerLine(0)],uchar('b'));
+        frame.unmap();
+
+        --chunk.size;
+        QVERIFY(!media::copyPipeWireFrame(data,format).isValid());
+        ++chunk.size;
+        chunk.offset=20;
+        QVERIFY(!media::copyPipeWireFrame(data,format).isValid());
     }
     void truncatedJpegIsSkipped() {
         // An MJPEG frame the camera cut short has no end-of-image marker.
