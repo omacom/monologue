@@ -69,6 +69,27 @@ private slots:
         // A camera whose every mode is slower than 15 fps still records at its largest size.
         QCOMPARE(media::bestFormat({{{1280,720},10,10,0}, {{640,480},10,12,0}}), 0);
     }
+    void cudaOnlyWithNvidiaDriver() {
+        QTemporaryDir modules;
+        QCOMPARE(media::hardwareDeviceTypes(modules.path()),QByteArray("vaapi"));
+        QVERIFY(QDir(modules.path()).mkdir("nvidia"));
+        QCOMPARE(media::hardwareDeviceTypes(modules.path()),QByteArray("cuda,vaapi"));
+    }
+    void ffmpegDeviceOverridesArePreserved() {
+        for (const char *variable : {"QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", "QT_FFMPEG_DECODING_HW_DEVICE_TYPES"}) {
+            const auto restore=qScopeGuard([variable, previous=qgetenv(variable)] {
+                if (previous.isNull()) qunsetenv(variable);
+                else qputenv(variable,previous);
+            });
+            qunsetenv(variable);
+            media::useFfmpeg();
+            QCOMPARE(qgetenv(variable),media::hardwareDeviceTypes());
+
+            qputenv(variable,"none");
+            media::useFfmpeg();
+            QCOMPARE(qgetenv(variable),QByteArray("none"));
+        }
+    }
     void truncatedJpegIsSkipped() {
         // An MJPEG frame the camera cut short has no end-of-image marker.
         QTemporaryDir directory;
