@@ -17,11 +17,8 @@ namespace {
 // 8-bit 4:2:0 instead, so hardware encoders apply and software encoding stays
 // cheap. Webcams send their largest modes as MJPEG, which is decoded straight
 // to YUV. map() runs on Qt's encoder thread, keeping the work off the UI thread.
-// The 4:2:0 frames are NV12, with interleaved chroma: since Qt 6.12.1 picks
-// h264_vaapi, and VA-API drivers reject planar YUV420P surfaces (radeonsi with
-// "invalid VASurfaceID", older Intel iHD with an internal error) or encode them
-// with wrong colours (Arc). NV12 is the one layout every VA-API encoder, NVENC
-// and x264 accept.
+// Use NV12 because affected radeonsi and iHD drivers reject the planar 4:2:0
+// surfaces Qt 6.12.1 uploads to VA-API.
 class Nv12FrameBuffer : public QAbstractVideoBuffer {
 public:
     static bool converts(QVideoFrameFormat::PixelFormat format) {
@@ -30,6 +27,7 @@ public:
         case QVideoFrameFormat::Format_YUYV:
         case QVideoFrameFormat::Format_UYVY:
         case QVideoFrameFormat::Format_YUV420P:
+        case QVideoFrameFormat::Format_YV12:
         case QVideoFrameFormat::Format_ARGB8888: case QVideoFrameFormat::Format_ARGB8888_Premultiplied:
         case QVideoFrameFormat::Format_XRGB8888: case QVideoFrameFormat::Format_BGRA8888:
         case QVideoFrameFormat::Format_BGRA8888_Premultiplied: case QVideoFrameFormat::Format_BGRX8888:
@@ -46,7 +44,7 @@ public:
         const auto &surface = source.surfaceFormat();
         const auto pixelFormat = source.pixelFormat();
         if (pixelFormat == QVideoFrameFormat::Format_YUYV || pixelFormat == QVideoFrameFormat::Format_UYVY ||
-            pixelFormat == QVideoFrameFormat::Format_YUV420P) {
+            pixelFormat == QVideoFrameFormat::Format_YUV420P || pixelFormat == QVideoFrameFormat::Format_YV12) {
             // YUV sources keep their sample values, so they keep their colour labels too.
             m_format.setColorSpace(surface.colorSpace());
             m_format.setColorRange(surface.colorRange());
@@ -91,6 +89,7 @@ private:
         case QVideoFrameFormat::Format_YUYV: converted=fromPacked(y,u,v,0,1,3); break;
         case QVideoFrameFormat::Format_UYVY: converted=fromPacked(y,u,v,1,0,2); break;
         case QVideoFrameFormat::Format_YUV420P: converted=fromPlanar(y,u,v); break;
+        case QVideoFrameFormat::Format_YV12: converted=fromPlanar(y,v,u); break;
         default: converted=fromRgb(y,u,v); break;
         }
         // A corrupt webcam frame becomes neutral grey rather than failing the take.
