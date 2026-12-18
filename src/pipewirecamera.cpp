@@ -124,14 +124,8 @@ struct PipeWireCameraEvents {
         pw_buffer *buffer = pw_stream_dequeue_buffer(self->m_stream);
         if (!buffer) return;
         spa_buffer *spa = buffer->buffer;
-        // Writer cannot bound frames that are still waiting for the Qt thread.
-        if (self->m_pendingFrames.load() >= 6) {
-            pw_stream_queue_buffer(self->m_stream, buffer);
-            pw_stream_set_error(self->m_stream, -ENOBUFS, "%s",
-                                PipeWireCamera::tr("The camera is delivering video faster than Monologue can process it.").toUtf8().constData());
-            return;
-        }
-        if (spa->n_datas) {
+        // Drop incoming frames if the Qt thread cannot drain the handoff yet.
+        if (spa->n_datas && self->m_pendingFrames.load() < 6) {
             auto frame = media::copyPipeWireFrame(spa->datas[0], {self->m_size, self->m_pixelFormat});
             if (frame.isValid()) {
                 if (auto *header = static_cast<spa_meta_header *>(spa_buffer_find_meta_data(spa, SPA_META_Header, sizeof(spa_meta_header)));
