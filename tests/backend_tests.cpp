@@ -581,6 +581,42 @@ private slots:
         QVERIFY(streams.waitForFinished());
         QCOMPARE(streams.readAllStandardOutput().trimmed().toInt(),30);
     }
+    void encoderFramesAreNv12() {
+        // Qt 6.12.1 records with h264_vaapi where it can, and VA-API drivers reject
+        // planar YUV420P surfaces: radeonsi fails every frame with "invalid VASurfaceID",
+        // leaving a take with no video stream. Converted frames must reach Qt as NV12.
+        QVideoFrame planar(QVideoFrameFormat(QSize(6,4),QVideoFrameFormat::Format_YUV420P));
+        QVERIFY(planar.map(QVideoFrame::WriteOnly));
+        for(int y=0;y<4;++y) for(int x=0;x<6;++x) planar.bits(0)[y*planar.bytesPerLine(0)+x]=uchar(16+y*6+x);
+        for(int y=0;y<2;++y) for(int x=0;x<3;++x) {
+            planar.bits(1)[y*planar.bytesPerLine(1)+x]=uchar(60+y*3+x);
+            planar.bits(2)[y*planar.bytesPerLine(2)+x]=uchar(200+y*3+x);
+        }
+        planar.unmap();
+        auto nv12=Writer::encoderFrame(planar);
+        QCOMPARE(nv12.pixelFormat(),QVideoFrameFormat::Format_NV12);
+        QVERIFY(nv12.map(QVideoFrame::ReadOnly)); QCOMPARE(nv12.planeCount(),2);
+        for(int y=0;y<4;++y) for(int x=0;x<6;++x) QCOMPARE(int(nv12.bits(0)[y*nv12.bytesPerLine(0)+x]),16+y*6+x);
+        for(int y=0;y<2;++y) for(int x=0;x<3;++x) {
+            const uchar *uv=nv12.bits(1)+y*nv12.bytesPerLine(1)+2*x;
+            QCOMPARE(int(uv[0]),60+y*3+x); QCOMPARE(int(uv[1]),200+y*3+x);
+        }
+        nv12.unmap();
+        QImage image(64,64,QImage::Format_RGB32); image.fill(QColor(240,128,20));
+        QVideoFrame yuyv(QVideoFrameFormat(QSize(64,64),QVideoFrameFormat::Format_YUYV));
+        QVERIFY(yuyv.map(QVideoFrame::WriteOnly));
+        for(int y=0;y<64;++y) { auto *row=yuyv.bits(0)+y*yuyv.bytesPerLine(0); for(int x=0;x<128;x+=4) { row[x]=row[x+2]=128; row[x+1]=60; row[x+3]=200; } }
+        yuyv.unmap();
+        for(const auto &source:{QVideoFrame(image),yuyv}) {
+            auto frame=Writer::encoderFrame(source);
+            QCOMPARE(frame.pixelFormat(),QVideoFrameFormat::Format_NV12);
+            QVERIFY(frame.map(QVideoFrame::ReadOnly)); QCOMPARE(frame.planeCount(),2);
+            const uchar *uv=frame.bits(1);
+            if(source.pixelFormat()==QVideoFrameFormat::Format_YUYV) { QCOMPARE(int(uv[0]),60); QCOMPARE(int(uv[1]),200); }
+            else QVERIFY2(uv[0]<100 && uv[1]>170,qPrintable(QString("%1,%2").arg(uv[0]).arg(uv[1])));
+            frame.unmap();
+        }
+    }
     void jpegFramesRecordAs420() {
         // Webcams send their largest modes as 4:2:2 MJPEG. Recording them as
         // RGB made Qt pick a 12-bit 4:4:4 target that NVENC rejects, leaving
@@ -693,6 +729,63 @@ private slots:
         QProcess probe; probe.start("ffprobe",{"-v","error","-select_streams","v:0","-show_entries","stream=pix_fmt,color_space","-of","csv=p=0",path});
         QVERIFY(probe.waitForFinished());
         QCOMPARE(QString::fromUtf8(probe.readAllStandardOutput()).trimmed(),QString("yuv420p,bt709"));
+    }
+    void planarYuv420RecordsWithItsColors() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        for(const auto pixelFormat:{QVideoFrameFormat::Format_YUV420P,QVideoFrameFormat::Format_YV12}) {
+            const bool yv12=pixelFormat==QVideoFrameFormat::Format_YV12;
+            const auto path=directory.filePath(yv12?"yv12.mp4":"yuv420p.mp4");
+            QVideoFrameFormat format(QSize(320,240),pixelFormat);
+            format.setColorSpace(QVideoFrameFormat::ColorSpace_BT709);
+            format.setColorRange(QVideoFrameFormat::ColorRange_Video);
+            QVideoFrame frame(format);
+            QVERIFY(frame.map(QVideoFrame::WriteOnly));
+            QCOMPARE(frame.planeCount(),3);
+            for(int y=0;y<240;++y) std::memset(frame.bits(0)+y*frame.bytesPerLine(0),128,320);
+            for(int y=0;y<120;++y) {
+                std::memset(frame.bits(1)+y*frame.bytesPerLine(1),yv12?200:60,160);
+                std::memset(frame.bits(2)+y*frame.bytesPerLine(2),yv12?60:200,160);
+            }
+            frame.unmap();
+
+            QCOMPARE(Writer::encoderFrame(frame).pixelFormat(),QVideoFrameFormat::Format_NV12);
+            Writer writer; QSignalSpy ended(&writer,&Writer::finished), errors(&writer,&Writer::failed);
+            QVERIFY(writer.start(path,format,30,QAudioFormat(),0));
+            for(int i=0;i<10;++i) {
+                writer.video(frame,qRound64(i*1000000.0/30));
+                QTest::qWait(33);
+            }
+            writer.pause(333333); writer.finish(); QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(),15000);
+            QVERIFY2(errors.isEmpty(),errors.isEmpty()?"":qPrintable(errors.first().first().toString()));
+            QProcess probe;
+            probe.start("ffprobe",{"-v","error","-select_streams","v:0","-show_entries","stream=pix_fmt,color_space","-of","csv=p=0",path});
+            QVERIFY(probe.waitForFinished()); QCOMPARE(probe.exitCode(),0);
+            QCOMPARE(probe.readAllStandardOutput().trimmed(),QByteArray("yuv420p,bt709"));
+            QProcess pixels;
+            pixels.start("ffmpeg",{"-v","error","-i",path,"-frames:v","1","-vf","scale=1:1","-pix_fmt","rgb24","-f","rawvideo","-"});
+            QVERIFY(pixels.waitForFinished()); QCOMPARE(pixels.exitCode(),0);
+            const auto rgb=pixels.readAllStandardOutput(); QCOMPARE(rgb.size(),3);
+            QVERIFY2(quint8(rgb[0])>200 && quint8(rgb[1])>60 && quint8(rgb[1])<160 && quint8(rgb[2])<40,
+                     qPrintable(QString::fromLatin1(rgb.toHex())));
+        }
+    }
+    void nativeNv12KeepsItsBuffer() {
+        QVideoFrameFormat format(QSize(320,240),QVideoFrameFormat::Format_NV12);
+        format.setColorSpace(QVideoFrameFormat::ColorSpace_BT709);
+        format.setColorRange(QVideoFrameFormat::ColorRange_Video);
+        QVideoFrame native(format);
+        auto passed=Writer::encoderFrame(native);
+        QCOMPARE(passed.surfaceFormat(),format);
+        QVERIFY(native.map(QVideoFrame::ReadOnly));
+        QVERIFY(passed.map(QVideoFrame::ReadOnly));
+        QCOMPARE(passed.planeCount(),2);
+        for(int p=0;p<2;++p) {
+            QCOMPARE(passed.bits(p),native.bits(p));
+            QCOMPARE(passed.bytesPerLine(p),native.bytesPerLine(p));
+        }
+        passed.unmap();
+        native.unmap();
     }
     void delayedCaptureStaysInSync() {
         QTemporaryDir directory;

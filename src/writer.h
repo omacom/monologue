@@ -48,6 +48,8 @@ public:
     bool timedOut() const { return m_timedOut; }
     QList<qint64> joins() const { return m_clock.joins(); }
     static bool supported(bool audio);
+    // The frame handed to Qt's encoder: 8-bit NV12 for every format Writer converts.
+    static QVideoFrame encoderFrame(const QVideoFrame &frame);
 signals:
     void finished();
     void failed(const QString &message);
