@@ -98,10 +98,8 @@ void media::useFfmpeg() {
         if (!qEnvironmentVariableIsSet(variable)) qputenv(variable, types);
 }
 QByteArray media::hardwareDeviceTypes(const QString &modules) {
-    // With nvidia-utils installed but no NVIDIA driver loaded, as on an AMD or
-    // Intel machine, cuInit spends over two seconds trying to load the driver
-    // every time an encoder opens. That is longer than Writer's frame queue
-    // lasts, so every take stopped before it began.
+    // Without the NVIDIA module, cuInit from nvidia-utils can stall long
+    // enough to overflow Writer's six-frame queue and stop the take.
     return QFileInfo::exists(modules + "/nvidia") ? "cuda,vaapi" : "vaapi";
 }
 double media::targetFps(double minimum, double maximum) { return std::clamp(30.0, minimum, maximum); }

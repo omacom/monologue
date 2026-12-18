@@ -1,5 +1,6 @@
 #pragma once
 #include <QAudioFormat>
+#include <QByteArray>
 #include <QCameraDevice>
 #include <QJsonObject>
 #include <QString>
