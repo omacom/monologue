@@ -386,11 +386,11 @@ void Writer::audio(QByteArray data, qint64 capturedAt) {
         const qint64 lag = qRound64(position * rate / 1000000.0) - m_audioFramesWritten;
         const qint64 interval = span.position - span.begin;
         const qsizetype frames = part.size() / frameBytes;
-        if (interval != m_audioInterval || std::abs(lag) * 1000000 > kAudioResyncUs * rate) {
-            // An interval starts, or capture lost or repeated samples. Qt counts
-            // audio samples rather than honoring PTS, so pad the gap with silence
-            // or trim the overlap, keeping the original event times.
+        if (interval != m_audioInterval || m_audioTrimmingOverlap || std::abs(lag) * 1000000 > kAudioResyncUs * rate) {
+            // Qt counts samples rather than honoring PTS. Pad the gap or trim the overlap.
             m_audioInterval = interval; m_audioLag = 0; m_audioStretch = 0;
+            // A whole buffer may overlap even after the lag falls below the resync threshold.
+            m_audioTrimmingOverlap = lag < 0 && -lag >= frames;
             if (lag < 0) part.remove(0, std::min(qsizetype(part.size()), qsizetype(-lag * frameBytes)));
             else padAudioTo(position);
         } else if (frames >= kAudioMinStretchFrames) {

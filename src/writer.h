@@ -79,5 +79,6 @@ private:
     // frame still owed to resampling.
     std::optional<qint64> m_audioInterval;
     double m_audioLag = 0, m_audioStretch = 0;
+    bool m_audioTrimmingOverlap = false;
     bool m_stopping = false, m_failed = false, m_draining = false, m_finished = false, m_timedOut = false;
 };

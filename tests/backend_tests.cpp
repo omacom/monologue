@@ -889,6 +889,25 @@ private slots:
         }
         QVERIFY2(worst<300,qPrintable(QString("A step of %1 at %2 s").arg(worst).arg(at/48000.0)));
     }
+    void repeatedMicrophoneBuffersTrimTheWholeOverlap() {
+        QTemporaryDir directory;
+        const qint64 repeatAt=1200000, repeatDuration=150000;
+        const auto captureTime=[=](qint64 time) { return time<repeatAt ? time : time-repeatDuration; };
+        const QList<qint64> events{1500000,2500000};
+        const auto pcm=recordMicrophone(directory.filePath("repeat.mp4"),microphone(),180,
+                                        [&](int buffer) { return captureTime(buffer*20000LL); },
+                                        [&](qint64 frame) {
+                                            const qint64 time=captureTime(frame*1000000/48000);
+                                            for(const auto event:events)
+                                                if(time>=event && time<event+10000) return qint16(12000*std::sin(frame*2*3.141592653589793*1000/48000));
+                                            return qint16(0);
+                                        });
+        QVERIFY(!pcm.isEmpty());
+        const auto clicks=clickTimes(pcm);
+        QCOMPARE(clicks.size(),events.size());
+        for(int i=0;i<events.size();++i)
+            QVERIFY2(std::abs(clicks[i]-events[i]/1000000.0)<.01,qPrintable(QString("Click %1 arrived at %2 s").arg(i).arg(clicks[i])));
+    }
     void driftingMicrophoneStaysInSync() {
         // A microphone clock 0.1% slower than ours, with jittery capture times:
         // clicks must stay at their capture times instead of creeping early.
