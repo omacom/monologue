@@ -6,6 +6,7 @@
 #include <spa/buffer/meta.h>
 #include <spa/pod/builder.h>
 #include <spa/utils/result.h>
+#include <QDeadlineTimer>
 #include <QMetaObject>
 #include <cstring>
 #include <mutex>
@@ -50,6 +51,28 @@ const spa_pod *formatParam(spa_pod_builder *b, QSize size) {
     spa_pod_builder_add(b, SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&rate, &minRate, &maxRate), 0);
     return static_cast<const spa_pod *>(spa_pod_builder_pop(b, &f));
 }
+}
+
+QVideoFrame media::copyPipeWireFrame(const spa_data &data, const QVideoFrameFormat &format) {
+    const auto *chunk = data.chunk;
+    if (!data.data || !data.maxsize || !chunk || !format.isValid() ||
+        (chunk->flags & (SPA_CHUNK_FLAG_CORRUPTED | SPA_CHUNK_FLAG_EMPTY))) return {};
+
+    const qint64 rowBytes = qint64(format.frameWidth()) * 4;
+    const qint64 stride = chunk->stride ? chunk->stride : rowBytes;
+    const uint32_t offset = chunk->offset % data.maxsize;
+    const qint64 bytes = stride * (format.frameHeight() - 1) + rowBytes;
+    if (stride < rowBytes || bytes > chunk->size || bytes > data.maxsize - offset) return {};
+
+    QVideoFrame frame(format);
+    if (!frame.map(QVideoFrame::WriteOnly)) return {};
+    const auto *source = static_cast<const uchar *>(data.data) + offset;
+    auto *target = frame.bits(0);
+    const int targetStride = frame.bytesPerLine(0);
+    for (int y = 0; y < format.frameHeight(); ++y)
+        std::memcpy(target + qint64(y) * targetStride, source + qint64(y) * stride, size_t(rowBytes));
+    frame.unmap();
+    return frame;
 }
 
 struct PipeWireCameraEvents {
@@ -101,29 +124,26 @@ struct PipeWireCameraEvents {
         pw_buffer *buffer = pw_stream_dequeue_buffer(self->m_stream);
         if (!buffer) return;
         spa_buffer *spa = buffer->buffer;
-        const spa_data &d = spa->datas[0];
-        if (d.data && d.chunk && d.chunk->size && self->m_pixelFormat != QVideoFrameFormat::Format_Invalid) {
-            const int width = self->m_size.width(), height = self->m_size.height();
-            const int rowBytes = width * 4;
-            const int stride = d.chunk->stride > 0 ? d.chunk->stride : rowBytes;
-            const uint32_t offset = d.chunk->offset % d.maxsize;
-            if (qint64(offset) + qint64(stride) * (height - 1) + rowBytes <= qint64(d.maxsize)) {
-                QVideoFrame frame(QVideoFrameFormat(self->m_size, self->m_pixelFormat));
-                if (frame.map(QVideoFrame::WriteOnly)) {
-                    const auto *source = static_cast<const uchar *>(d.data) + offset;
-                    uchar *target = frame.bits(0);
-                    const int targetStride = frame.bytesPerLine(0);
-                    for (int y = 0; y < height; ++y)
-                        std::memcpy(target + qint64(y) * targetStride, source + qint64(y) * stride, size_t(rowBytes));
-                    frame.unmap();
-                    // The capture time, so jitter in PipeWire's delivery stays out of the take.
-                    if (auto *header = static_cast<spa_meta_header *>(spa_buffer_find_meta_data(spa, SPA_META_Header, sizeof(spa_meta_header)));
-                        header && header->pts > 0) {
-                        frame.setStartTime(header->pts / 1000);
-                        frame.setEndTime(header->pts / 1000 + qRound64(1000000.0 / self->m_fps));
-                    }
-                    QMetaObject::invokeMethod(self, [self, frame] { emit self->frameReady(frame); }, Qt::QueuedConnection);
+        // Writer cannot bound frames that are still waiting for the Qt thread.
+        if (self->m_pendingFrames.load() >= 6) {
+            pw_stream_queue_buffer(self->m_stream, buffer);
+            pw_stream_set_error(self->m_stream, -ENOBUFS, "%s",
+                                PipeWireCamera::tr("The camera is delivering video faster than Monologue can process it.").toUtf8().constData());
+            return;
+        }
+        if (spa->n_datas) {
+            auto frame = media::copyPipeWireFrame(spa->datas[0], {self->m_size, self->m_pixelFormat});
+            if (frame.isValid()) {
+                if (auto *header = static_cast<spa_meta_header *>(spa_buffer_find_meta_data(spa, SPA_META_Header, sizeof(spa_meta_header)));
+                    header && header->pts > 0) {
+                    frame.setStartTime(header->pts / 1000);
+                    frame.setEndTime(header->pts / 1000 + qRound64(1000000.0 / self->m_fps));
                 }
+                ++self->m_pendingFrames;
+                QMetaObject::invokeMethod(self, [self, frame] {
+                    --self->m_pendingFrames;
+                    emit self->frameReady(frame);
+                }, Qt::QueuedConnection);
             }
         }
         pw_stream_queue_buffer(self->m_stream, buffer);
@@ -142,20 +162,21 @@ static const pw_stream_events streamEvents = [] {
 QList<PipeWireCamera::Source> PipeWireCamera::sources() {
     initPipeWire();
     struct Listing {
-        pw_main_loop *loop = nullptr;
         int pending = 0;
+        bool finished = false;
         QList<Source> sources;
     } listing;
-    listing.loop = pw_main_loop_new(nullptr);
-    if (!listing.loop) return {};
-    pw_context *context = pw_context_new(pw_main_loop_get_loop(listing.loop), nullptr, 0);
+    pw_loop *loop = pw_loop_new(nullptr);
+    if (!loop) return {};
+    pw_context *context = pw_context_new(loop, nullptr, 0);
     pw_core *core = context ? pw_context_connect(context, nullptr, 0) : nullptr;
-    if (!core) {
+    pw_registry *registry = core ? pw_core_get_registry(core, PW_VERSION_REGISTRY, 0) : nullptr;
+    if (!registry) {
+        if (core) pw_core_disconnect(core);
         if (context) pw_context_destroy(context);
-        pw_main_loop_destroy(listing.loop);
+        pw_loop_destroy(loop);
         return {};
     }
-    pw_registry *registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
     spa_hook registryHook{}, coreHook{};
     static const pw_registry_events registryEvents = [] {
         pw_registry_events events{};
@@ -179,23 +200,28 @@ QList<PipeWireCamera::Source> PipeWireCamera::sources() {
         events.version = PW_VERSION_CORE_EVENTS;
         events.done = [](void *data, uint32_t id, int seq) {
             auto *listing = static_cast<Listing *>(data);
-            if (id == PW_ID_CORE && seq == listing->pending) pw_main_loop_quit(listing->loop);
+            if (id == PW_ID_CORE && seq == listing->pending) listing->finished = true;
         };
         events.error = [](void *data, uint32_t id, int, int, const char *) {
-            if (id == PW_ID_CORE) pw_main_loop_quit(static_cast<Listing *>(data)->loop);
+            if (id == PW_ID_CORE) static_cast<Listing *>(data)->finished = true;
         };
         return events;
     }();
     pw_registry_add_listener(registry, &registryHook, &registryEvents, &listing);
     pw_core_add_listener(core, &coreHook, &coreEvents, &listing);
     listing.pending = pw_core_sync(core, PW_ID_CORE, 0);
-    pw_main_loop_run(listing.loop);
+    QDeadlineTimer deadline(250);
+    pw_loop_enter(loop);
+    while (listing.pending >= 0 && !listing.finished && !deadline.hasExpired()) {
+        if (pw_loop_iterate(loop, int(deadline.remainingTime())) < 0) break;
+    }
+    pw_loop_leave(loop);
     spa_hook_remove(&coreHook);
     spa_hook_remove(&registryHook);
     pw_proxy_destroy(reinterpret_cast<pw_proxy *>(registry));
     pw_core_disconnect(core);
     pw_context_destroy(context);
-    pw_main_loop_destroy(listing.loop);
+    pw_loop_destroy(loop);
     return listing.sources;
 }
 
@@ -212,7 +238,9 @@ void PipeWireCamera::start(const QByteArray &id) {
     pw_thread_loop_lock(m_loop);
     m_stream = pw_stream_new_simple(pw_thread_loop_get_loop(m_loop), "Monologue",
         pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Camera",
-                          PW_KEY_TARGET_OBJECT, id.mid(prefix.size()).constData(), nullptr),
+                          PW_KEY_TARGET_OBJECT, id.mid(prefix.size()).constData(),
+                          "node.dont-fallback", "true", PW_KEY_NODE_DONT_RECONNECT, "true", "node.dont-move", "true",
+                          nullptr),
         &streamEvents, this);
     bool connected = false;
     if (m_stream) {

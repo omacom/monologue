@@ -5,9 +5,15 @@
 #include <QString>
 #include <QVideoFrame>
 #include <QVideoFrameFormat>
+#include <atomic>
 
 struct pw_thread_loop;
 struct pw_stream;
+struct spa_data;
+
+namespace media {
+QVideoFrame copyPipeWireFrame(const spa_data &data, const QVideoFrameFormat &format);
+}
 
 // A camera that only PipeWire can deliver. libcamera's cameras, such as the
 // MIPI sensors in Snapdragon and Intel IPU laptops, have no V4L2 node that Qt
@@ -39,4 +45,5 @@ private:
     QSize m_size;
     double m_fps = 30;
     bool m_streaming = false;
+    std::atomic<int> m_pendingFrames = 0;
 };

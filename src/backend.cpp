@@ -306,7 +306,11 @@ void Backend::setMirror(bool value) {
     m_settings.setValue("camera/mirror", value);
     emit mirrorChanged();
 }
-void Backend::retry() { if(!m_writer && m_state!="finished") activateSources(); }
+void Backend::retry() {
+    if(m_writer || m_state=="finished") return;
+    if(m_activateHardware) listDevices();
+    activateSources();
+}
 void Backend::toggleRecording() {
     if(m_dialogOpen) return;
     if(ready()) { startTake(); return; }
