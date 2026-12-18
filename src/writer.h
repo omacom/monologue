@@ -24,6 +24,8 @@ public:
     QList<qint64> joins() const;
     bool paused() const { return m_paused; }
     qint64 intervalStart() const { return m_start; }
+    // Capture time where the current pause began, or -1 while running.
+    qint64 pausedAt() const;
 private:
     struct Interval { qint64 begin, end, position; };
     QList<Interval> m_intervals;
@@ -43,6 +45,8 @@ public:
     void resume(qint64 now);
     void finish();
     qint64 duration(qint64 now) const { return m_clock.duration(now); }
+    qint64 pausedAt() const { return m_clock.pausedAt(); }
+    bool timedOut() const { return m_timedOut; }
     QList<qint64> joins() const { return m_clock.joins(); }
     static bool supported(bool audio);
 signals:
@@ -52,6 +56,7 @@ private:
     bool startingEncoder() const;
     void drain();
     void fail(const QString &message);
+    void emitFinished();
     void appendAudio(const QByteArray &data);
     void padAudioTo(qint64 time);
     // fromCamera lets a jittered frame take the next free slot; the repeated tail frame must not.
@@ -72,5 +77,5 @@ private:
     double m_fps = 30;
     qint64 m_queuedAudioUs = 0;
     qint64 m_audioFramesWritten = 0;
-    bool m_stopping = false, m_failed = false, m_draining = false;
+    bool m_stopping = false, m_failed = false, m_draining = false, m_finished = false, m_timedOut = false;
 };
