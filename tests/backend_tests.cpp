@@ -346,6 +346,23 @@ private slots:
             QVERIFY(QFile::copy(directory.filePath("take.mp4"),fixture.filePath("fixture.mp4")));
         }
     }
+    void failedNormalizationRemovesTemporaryFile() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QByteArray original="not a video";
+        QFile input(directory.filePath("take.mp4"));
+        QFile temporary(input.fileName()+".finalizing.mp4");
+        QVERIFY(input.open(QIODevice::WriteOnly));
+        QCOMPARE(input.write(original),original.size());
+        input.close();
+        QVERIFY(temporary.open(QIODevice::WriteOnly));
+        temporary.close();
+
+        QVERIFY(!media::normalizeMp4(input.fileName(),30).isEmpty());
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        QCOMPARE(input.readAll(),original);
+        QVERIFY(!temporary.exists());
+    }
     void recoveryAndSave() {
         const auto directory=leaveTake("00000000-0000-0000-0000-000000000001",fixture.filePath("fixture.mp4"));
         QVERIFY(!directory.isEmpty());
