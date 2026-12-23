@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QProcess>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -212,6 +213,7 @@ QString media::normalizeMp4(const QString &path, double fps) {
     // Remux (no re-encoding), preserving PTS/DTS but assigning one nominal frame
     // duration. Gaps between presentation timestamps still hold the last image.
     const auto temporary=path+".finalizing.mp4";
+    auto cleanup=qScopeGuard([&] { QFile::remove(temporary); });
     QProcess process;
     process.start("ffmpeg", {"-nostdin", "-v", "error", "-y", "-i", path,
                             "-map", "0", "-c", "copy", "-bsf:v",
@@ -225,6 +227,7 @@ QString media::normalizeMp4(const QString &path, double fps) {
         return QCoreApplication::translate("media", "Could not finalize the MP4: %1").arg(QString::fromUtf8(process.readAllStandardError()).left(500));
     if(std::rename(QFile::encodeName(temporary).constData(),QFile::encodeName(path).constData())!=0)
         return QCoreApplication::translate("media", "Could not replace the finalized clip.");
+    cleanup.dismiss();
     return {};
 }
 media::Probe media::probe(const QString &path) {
