@@ -680,8 +680,15 @@ ApplicationWindow {
         // The lists side by side, or one over the other and scrolling where the window is too small.
         contentItem: Flickable {
             implicitWidth: recordingKeys.implicitWidth + editingKeys.implicitWidth + 40; implicitHeight: keyLists.implicitHeight
-            contentHeight: keyLists.implicitHeight; clip: true; boundsBehavior: Flickable.StopAtBounds
+            contentHeight: keyLists.implicitHeight; clip: true; focus: true; boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
+            function scroll(by) { contentY = Math.max(0, Math.min(contentHeight - height, contentY + by)) }
+            Keys.onUpPressed: scroll(-40)
+            Keys.onDownPressed: scroll(40)
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_PageUp) { scroll(-height * 0.9); event.accepted = true }
+                else if (event.key === Qt.Key_PageDown) { scroll(height * 0.9); event.accepted = true }
+            }
             GridLayout {
                 id: keyLists; objectName: "keyLists"
                 LayoutMirroring.enabled: win.rightToLeft; LayoutMirroring.childrenInherit: true
