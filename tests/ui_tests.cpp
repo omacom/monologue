@@ -299,6 +299,23 @@ QtObject {
         window->resize(640,460); QTest::qWait(100);
         auto frame=window->grabWindow(); QVERIFY(!frame.isNull());
         frame.save("/tmp/monologue-ui-minimum.png");
+        // A tiling compositor can give Help less than the window's requested minimum.
+        window->resize(336,460);
+        QTest::keyClick(window,Qt::Key_F1);
+        QTRY_VERIFY(help->property("opened").toBool());
+        QVERIFY(help->property("width").toInt()<=336);
+        auto *lists=help->property("contentItem").value<QQuickItem*>(); QVERIFY(lists);
+        QTest::keyClick(window,Qt::Key_Tab); // Close takes focus.
+        QTest::keyClick(window,Qt::Key_Down);
+        QVERIFY(lists->property("contentY").toReal()>0);
+        QTest::keyClick(window,Qt::Key_Up);
+        QCOMPARE(lists->property("contentY").toReal(),0);
+        QTest::keyClick(window,Qt::Key_PageDown);
+        QVERIFY(lists->property("contentY").toReal()>0);
+        QTest::keyClick(window,Qt::Key_PageUp);
+        QCOMPARE(lists->property("contentY").toReal(),0);
+        QTest::keyClick(window,Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
         window->resize(960,700); backend->setProperty("state","ready"); QTest::qWait(100);
         window->grabWindow().save("/tmp/monologue-ui-ready.png");
         backend->setProperty("state","paused");

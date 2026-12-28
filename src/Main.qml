@@ -326,6 +326,7 @@ ApplicationWindow {
                 text: list.rows[Math.floor(index / 2)][index % 2]; font.pixelSize: 13
                 font.family: index % 2 ? Qt.application.font.family : "monospace"
                 color: index % 2 ? win.textColor : win.accent
+                Layout.fillWidth: index % 2 === 1; wrapMode: index % 2 ? Text.WordWrap : Text.NoWrap
             }
         }
     }
@@ -675,19 +676,37 @@ ApplicationWindow {
     }
     ThemedDialog {
         id: helpDialog; objectName: "helpDialog"; anchors.centerIn: parent; modal: true; title: qsTr("Keyboard shortcuts"); standardButtons: Dialog.Close
-        RowLayout {
-            LayoutMirroring.enabled: win.rightToLeft; LayoutMirroring.childrenInherit: true
-            spacing: 40
-            ShortcutList {
-                Layout.alignment: Qt.AlignTop; heading: qsTr("Recording")
-                rows: [["Space", qsTr("Record / pause / resume")], ["Enter", qsTr("Stop and edit")], ["Esc", qsTr("Discard and start over")], ["M", qsTr("Mirror the preview")], ["Q", qsTr("Quit (Ctrl+Q, Ctrl+W)")], ["?", qsTr("Show shortcuts (F1)")]]
-            }
-            ShortcutList {
-                Layout.alignment: Qt.AlignTop; heading: qsTr("Editing")
-                rows: [["Space", qsTr("Play / pause")], ["← →", qsTr("Move 1 s (Shift 5 s, Alt 0.2 s)")], ["[ ]", qsTr("Previous / next pause or clip edge")],
-                       ["S", qsTr("Split the clip at the playhead")], ["X", qsTr("Remove the clip, or restore the gap")],
-                       ["Ctrl+Space", qsTr("Clip start to playhead")], ["Ctrl+Shift+Space", qsTr("Clip end to playhead")],
-                       ["Ctrl+Z", qsTr("Undo (Ctrl+Shift+Z redo)")], ["Z", qsTr("Zoom to the clip")], ["Ctrl+S", qsTr("Save")], ["Esc", qsTr("Discard and start over")]]
+        width: Math.min(implicitWidth, win.width - 24); height: Math.min(implicitHeight, win.height - 24)
+        // The lists side by side, or one over the other and scrolling where the window is too small.
+        contentItem: Flickable {
+            id: shortcuts
+            implicitWidth: recordingKeys.implicitWidth + editingKeys.implicitWidth + 40; implicitHeight: keyLists.implicitHeight
+            contentHeight: keyLists.implicitHeight; clip: true; boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            function scroll(by) { contentY = Math.max(0, Math.min(contentHeight - height, contentY + by)) }
+            Shortcut { sequence: "Up"; enabled: helpDialog.visible; onActivated: shortcuts.scroll(-40) }
+            Shortcut { sequence: "Down"; enabled: helpDialog.visible; onActivated: shortcuts.scroll(40) }
+            Shortcut { sequence: "PgUp"; enabled: helpDialog.visible; onActivated: shortcuts.scroll(-shortcuts.height * 0.9) }
+            Shortcut { sequence: "PgDown"; enabled: helpDialog.visible; onActivated: shortcuts.scroll(shortcuts.height * 0.9) }
+            GridLayout {
+                id: keyLists; objectName: "keyLists"
+                LayoutMirroring.enabled: win.rightToLeft; LayoutMirroring.childrenInherit: true
+                width: parent.width - (columns === 1 ? 14 : 0) // the scroll bar's room
+                columns: helpDialog.implicitWidth > win.width - 24 ? 1 : 2
+                columnSpacing: 40; rowSpacing: 20
+                ShortcutList {
+                    id: recordingKeys
+                    Layout.alignment: Qt.AlignTop; heading: qsTr("Recording")
+                    rows: [["Space", qsTr("Record / pause / resume")], ["Enter", qsTr("Stop and edit")], ["Esc", qsTr("Discard and start over")], ["M", qsTr("Mirror the preview")], ["Q", qsTr("Quit (Ctrl+Q, Ctrl+W)")], ["?", qsTr("Show shortcuts (F1)")]]
+                }
+                ShortcutList {
+                    id: editingKeys
+                    Layout.alignment: Qt.AlignTop; heading: qsTr("Editing")
+                    rows: [["Space", qsTr("Play / pause")], ["← →", qsTr("Move 1 s (Shift 5 s, Alt 0.2 s)")], ["[ ]", qsTr("Previous / next pause or clip edge")],
+                           ["S", qsTr("Split the clip at the playhead")], ["X", qsTr("Remove the clip, or restore the gap")],
+                           ["Ctrl+Space", qsTr("Clip start to playhead")], ["Ctrl+Shift+Space", qsTr("Clip end to playhead")],
+                           ["Ctrl+Z", qsTr("Undo (Ctrl+Shift+Z redo)")], ["Z", qsTr("Zoom to the clip")], ["Ctrl+S", qsTr("Save")], ["Esc", qsTr("Discard and start over")]]
+                }
             }
         }
     }
