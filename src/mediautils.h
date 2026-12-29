@@ -34,6 +34,9 @@ QString moveIntoPlace(const QString &partial, const QString &destination);
 QString normalizeMp4(const QString &path, double fps);
 struct Probe { bool ok = false; QString error; QSize size; double duration = 0; bool audio = false; };
 Probe probe(const QString &path);
+// Normalizes a finished take and probes it. When normalizing fails, as on a full disk, the take
+// as it was recorded is still good, so it is kept if it plays.
+Probe finalizeTake(const QString &path, double fps);
 // Re-encodes the kept ranges of a recording into one MP4, reporting progress on stdout.
 QStringList exportArgs(const QString &source, const QString &destination, const QList<edit::Range> &kept, bool audio);
 QImage thumbnail(const QString &path, double time, int height, const std::atomic<bool> *cancel = nullptr);

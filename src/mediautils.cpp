@@ -248,6 +248,17 @@ media::Probe media::probe(const QString &path) {
     if (!result.ok) result.error = QCoreApplication::translate("media", "The recording could not be finalized as a playable H.264 MP4.");
     return result;
 }
+media::Probe media::finalizeTake(const QString &path, double fps) {
+    const auto error = normalizeMp4(path, fps);
+    if (!error.isEmpty()) {
+        qWarning().noquote() << error;
+        // A partial copy would take the space that saving the take needs.
+        QFile::remove(path + ".finalizing.mp4");
+    }
+    auto result = probe(path);
+    if (!result.ok && !error.isEmpty()) result.error = error;
+    return result;
+}
 QStringList media::exportArgs(const QString &source, const QString &destination, const QList<edit::Range> &kept, bool audio) {
     QStringList args{"-nostdin", "-v", "error", "-y", "-progress", "pipe:1", "-nostats"};
     QString graph;
