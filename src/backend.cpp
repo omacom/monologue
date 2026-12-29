@@ -380,11 +380,7 @@ void Backend::probeClip(const QString &path,bool currentTake) {
     });
     const auto fps=m_fps;
     watcher->setFuture(QtConcurrent::run([path,currentTake,fps] {
-        if(currentTake) {
-            const auto error=media::normalizeMp4(path,fps);
-            if(!error.isEmpty()) { media::Probe failure; failure.error=error; return failure; }
-        }
-        return media::probe(path);
+        return currentTake ? media::finalizeTake(path,fps) : media::probe(path);
     }));
 }
 void Backend::newRecording() {

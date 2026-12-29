@@ -346,6 +346,19 @@ private slots:
             QVERIFY(QFile::copy(directory.filePath("take.mp4"),fixture.filePath("fixture.mp4")));
         }
     }
+    void takeOutlivesFailedNormalization() {
+        QTemporaryDir directory;
+        const auto take=directory.filePath("take.mp4");
+        QVERIFY(QFile::copy(fixture.filePath("fixture.mp4"),take));
+        // ffmpeg can't write its copy, as on a full disk.
+        QVERIFY(QDir().mkpath(take+".finalizing.mp4/in the way"));
+        const auto kept=media::finalizeTake(take,30);
+        QVERIFY2(kept.ok,qPrintable(kept.error));
+        QCOMPARE(kept.size,QSize(320,240)); QVERIFY(kept.audio);
+        // A recording that can't be played has nothing to keep.
+        { QFile f(take); QVERIFY(f.open(QIODevice::WriteOnly|QIODevice::Truncate)); f.write("not a video"); }
+        QVERIFY(!media::finalizeTake(take,30).ok);
+    }
     void recoveryAndSave() {
         const auto directory=leaveTake("00000000-0000-0000-0000-000000000001",fixture.filePath("fixture.mp4"));
         QVERIFY(!directory.isEmpty());
