@@ -8,7 +8,7 @@ A simple webcam recorder for Omarchy. Choose your camera and microphone once, th
 - Explicit No audio option for silent recordings.
 - Mirrors the live preview, the way Zoom and FaceTime do, so you move as in a mirror; the recording keeps the camera's true picture, so text reads correctly. The toggle sits at the bottom right (or press M) and is remembered.
 - Live Omarchy accent syncing, including theme symlink switches. Controls and dialogs follow Hyprland's active corner rounding, including personal overrides. The chrome is light or dark with the theme, while the camera picture stays framed in black; a yellow fallback follows Omacut, and button foregrounds adapt for contrast.
-- Follows the language picked under Omarchy's Setup > Language, live, including right-to-left layout. Every visible string goes through `qsTr()` or `tr()`; a translation is a flat JSON catalog from English text to the translation, `src/i18n/<code>.json`, listed in `src/resources.qrc`.
+- Follows the language picked under Omarchy's Setup > Language, live, including right-to-left layout. Every visible string goes through `qsTr()` or `tr()`; see [Translations](#translations).
 - Built-in editing: split the take into clips on an Omacut-style filmstrip, trim each clip with its handles, see where you paused, and undo. Edits never touch the original.
 - H.264 MP4 with AAC audio, retained originals, and atomic Save.
 
@@ -24,6 +24,16 @@ Install a C++17 compiler, `cmake`, `make`, `qt6-base`, `qt6-declarative`, `qt6-m
 The save dialog requires `xdg-desktop-portal` and your desktop's portal backend. Monologue uses Qt's FFmpeg multimedia backend for timestamped capture; the binary selects it automatically.
 
 Monologue is packaged in [omarchy-pkgs](https://github.com/omacom/omarchy-pkgs/tree/master/pkgbuilds/monologue), whose PKGBUILD is also the list of dependencies CI installs.
+
+## Translations
+
+Each of Omarchy's 49 other languages has a catalog, `src/i18n/<code>.json`, a flat JSON object from English text to its translation, compiled in through `src/resources.qrc`. A string a catalog lacks shows in English.
+
+A pull request only touches English: wrap the text in `qsTr()` (QML), `tr()` (C++) or `QCoreApplication::translate("media", …)` (free functions), with `%1` placeholders rather than a sentence glued together, and add it to `src/i18n/en.json` as itself. A test keeps that list in step with the sources.
+
+The `Sync translations` workflow (`.github/workflows/i18n-sync.yml`) fills in the rest, the way Folio's, Signed's and Hype's do: when `en.json` changes on `master`, daily, and on demand. It needs two Actions secrets, `MUSE_API_KEY` for the translation runners and `I18N_SYNC_TOKEN`, a fine-grained token with Contents and Pull requests write access here, for the pull request it opens and merges. The brief for translators, people too, is `BRIEF` in `scripts/i18n-sync.py`.
+
+A dialog button's underlined letter, as in `<u>D</u>iscard`, is also its key, so a translation keeps that letter: inside the word if it is there, otherwise after it, as in `Kassér (<u>D</u>)`.
 
 ## Shortcuts
 

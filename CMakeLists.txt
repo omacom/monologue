@@ -34,6 +34,11 @@ target_link_libraries(monologue_tests PRIVATE monologue_core Qt6::Test)
 add_test(NAME monologue_tests COMMAND monologue_tests)
 set_tests_properties(monologue_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
+# The translation catalogs, on their own so that the sync builds little to check them.
+add_executable(monologue_catalog_tests tests/catalog_tests.cpp)
+target_link_libraries(monologue_catalog_tests PRIVATE monologue_core Qt6::Test)
+add_test(NAME monologue_catalog_tests COMMAND monologue_catalog_tests)
+
 # Drives the real Main.qml offscreen against a fake backend, so it carries the QML.
 add_executable(monologue_ui_tests tests/ui_tests.cpp src/resources.qrc)
 target_link_libraries(monologue_ui_tests PRIVATE monologue_core Qt6::Test)
